@@ -59,6 +59,11 @@ target_compile_definitions(liveboard PRIVATE
 # Android 標準のログ (logcat) 用ライブラリだけリンクする。
 target_link_libraries(liveboard PRIVATE log)
 
+# extern.cmake は extern/libs の .so を全部リンクする (debug 版も含む)。
+# 実機に無い debug 版への依存が .so に残ると、mod 自体が読み込まれなくなるので、
+# 実際に使っているものだけ依存に残す。
+target_link_options(liveboard PRIVATE -Wl,--as-needed)
+
 # 出力名を libliveboard.so にする (mod.json の modFiles と一致させる)。
 set_target_properties(liveboard PROPERTIES
     OUTPUT_NAME "liveboard"
