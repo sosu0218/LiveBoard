@@ -54,7 +54,7 @@
 #define LB_ID "liveboard"
 #endif
 #ifndef LB_VERSION
-#define LB_VERSION "0.1.6"
+#define LB_VERSION "0.1.7"
 #endif
 
 namespace {
@@ -305,20 +305,7 @@ MAKE_HOOK_MATCH(MultiplayerScoreProvider_GetPositionOfPlayer,
     return result;
 }
 
-// 診断1: 順位データの入れ物が作られた瞬間。これが来れば「曲の準備で部品は生まれてる」。
-MAKE_HOOK_MATCH(MultiplayerScoreProvider_Ctor,
-                &GlobalNamespace::MultiplayerScoreProvider::_ctor,
-                void, GlobalNamespace::MultiplayerScoreProvider* self) {
-    MultiplayerScoreProvider_Ctor(self);
-    static bool firstCtor = false;
-    if (!firstCtor) {
-        firstCtor = true;
-        signalFolder("sig_provider_ctor");
-        noteDownload("provider ctor: 順位データの入れ物が作られたよ");
-    }
-}
-
-// 診断2 (カナリア): ゲーム中ずっと呼ばれ続ける Unity の基本メソッド。
+// 診断 (カナリア): ゲーム中ずっと呼ばれ続ける Unity の基本メソッド。
 // これすら鳴らなければ、フックの仕組み自体がこの mod では働いていない。
 MAKE_HOOK_MATCH(GameObject_SetActive,
                 &UnityEngine::GameObject::SetActive,
@@ -346,7 +333,7 @@ extern "C" void setup(CModInfo* info) {
     {
         std::error_code ec;
         std::filesystem::create_directories(
-            "/sdcard/ModData/com.beatgames.beatsaber/Mods/liveboard_v016_ran", ec);
+            "/sdcard/ModData/com.beatgames.beatsaber/Mods/liveboard_v017_ran", ec);
     }
 }
 
@@ -364,11 +351,9 @@ extern "C" void late_load() {
     // (INSTALL_HOOK の失敗はログにしか出なくて、実機では読めないので)
     noteDownload(Hook_MultiplayerScoreProvider_Update::getInfo() ? "info update: found" : "info update: MISSING");
     noteDownload(Hook_MultiplayerScoreProvider_GetPositionOfPlayer::getInfo() ? "info getpos: found" : "info getpos: MISSING");
-    noteDownload(Hook_MultiplayerScoreProvider_Ctor::getInfo() ? "info ctor: found" : "info ctor: MISSING");
     noteDownload(Hook_GameObject_SetActive::getInfo() ? "info canary: found" : "info canary: MISSING");
     INSTALL_HOOK(lbLogger, MultiplayerScoreProvider_Update);
     INSTALL_HOOK(lbLogger, MultiplayerScoreProvider_GetPositionOfPlayer);
-    INSTALL_HOOK(lbLogger, MultiplayerScoreProvider_Ctor);
     INSTALL_HOOK(lbLogger, GameObject_SetActive);
     lbLog("LiveBoard のフックを取り付けたよ");
     appendMarker("late_load: フック設置まで進んだよ");
