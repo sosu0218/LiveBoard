@@ -110,6 +110,20 @@ LbLogger lbLogger;
 // フェーズ1の確認用。あとで実機で合っているか確かめる。
 const char* kOutDir = "/sdcard/ModData/com.beatgames.beatsaber/Mods/liveboard";
 const char* kOutFile = "/sdcard/ModData/com.beatgames.beatsaber/Mods/liveboard/standings.txt";
+const char* kMarkerFile = "/sdcard/ModData/com.beatgames.beatsaber/Mods/liveboard/loaded.txt";
+
+// 診断用の目印ファイルに1行書き足す。
+// ゲームが mod を読み込んだ時点で setup() から呼ばれるので、
+// 「mod が読み込まれたか」「フック設置まで進んだか」をファイルで切り分けられる。
+void appendMarker(const char* line) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    fs::create_directories(kOutDir, ec);
+    std::ofstream out(kMarkerFile, std::ios::app);
+    if (out) {
+        out << line << "\n";
+    }
+}
 
 void writeStandings(GlobalNamespace::MultiplayerScoreProvider* self, int writeCount) {
     namespace fs = std::filesystem;
@@ -207,6 +221,7 @@ extern "C" void setup(CModInfo* info) {
 
 extern "C" void load() {
     lbLog("LiveBoard を読み込んだよ (フェーズ1: 順位表をファイルに書くだけ)");
+    appendMarker("load: mod が読み込まれたよ");
 }
 
 extern "C" void late_load() {
@@ -214,4 +229,5 @@ extern "C" void late_load() {
     il2cpp_functions::Init();
     INSTALL_HOOK(lbLogger, MultiplayerScoreProvider_Update);
     lbLog("LiveBoard のフックを取り付けたよ");
+    appendMarker("late_load: フック設置まで進んだよ");
 }
