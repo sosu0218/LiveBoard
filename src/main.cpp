@@ -1,0 +1,213 @@
+// LiveBoard — フェーズ1: データが取れるかだけ確かめる版 (画面には出さない)
+//
+// やることは1つだけ:
+//   マルチの曲の間、ゲームの MultiplayerScoreProvider (順位表を持っている部品) の
+//   Update() に相乗りして、全員の「順位・名前・スコア」を 1秒に1回、
+//   standings.txt に書き出す。
+//
+// 画面に何も出さないので、もしデータが取れなくてもゲームは普通に遊べる。
+// 取れたらフェーズ2で FloatingScreen に表示する。
+//
+// 確認済みの事実 (bs-cordl 4008 の実ヘッダーを 2026-12-06 に直接読んだ):
+//   - GlobalNamespace::MultiplayerScoreProvider : MonoBehaviour
+//   - get_rankedPlayers() -> IReadOnlyList_1<RankedPlayer*>* (順位順の全員リスト)
+//   - RankedPlayer: get_score() / get_userName() / get_userId() /
+//     get_isMe() / get_isConnected() / get_isFailed()
+//   - get_scoresAvailable() -> bool
+//   - Update() は毎フレーム呼ばれる (フックの相手はこれ)
+//
+// フックの書き方は beatsaber-hook 6.4.2 の MAKE_HOOK_MATCH / INSTALL_HOOK
+// (sc2ad/beatsaber-hook の hooking.hpp を 2026-12-06 に直接読んで確認)。
+// 取り付けは late_load() で行う (MultiplayerCore.Quest の main.cpp と同じ流れ:
+//   il2cpp_functions::Init() -> フック取り付け)。
+//
+// まだ未確認で、初回クラウドビルドで確かめること:
+//   - INSTALL_HOOK に渡すロガーの型 (ここでは自前の小さなロガーを使っている)
+//   - rankedPlayers の get_Count() / get_Item(i) の呼び方
+//   - ModData のパスが /sdcard/ModData/... で合っているか
+//   ビルドのログを見て直す (HelloSos と同じやり方)。
+
+#include "scotland2/shared/modloader.h"
+
+#include <android/log.h>
+
+#include <chrono>
+#include <cstdarg>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <string>
+
+#include "beatsaber-hook/shared/utils/hooking.hpp"
+#include "beatsaber-hook/shared/utils/il2cpp-functions.hpp"
+#include "GlobalNamespace/MultiplayerScoreProvider.hpp"
+
+// ID / VERSION は CMakeLists.txt から予備の定義が渡される。
+#ifndef ID
+#define ID "liveboard"
+#endif
+#ifndef VERSION
+#define VERSION "0.1.0"
+#endif
+
+namespace {
+
+// ---------------------------------------------------------------------------
+// ログ (Android の logcat に出す。paper2 は使わない)
+// ---------------------------------------------------------------------------
+void lbLog(const char* fmt, ...) {
+    char buf[1024];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    __android_log_print(ANDROID_LOG_INFO, "LiveBoard", "%s", buf);
+}
+
+// INSTALL_HOOK に渡すだけの小さなロガー。
+// beatsaber-hook の INSTALL_HOOK は info/debug/error/warning/critical を
+// 呼べるものなら何でも受け付ける (hooking.hpp の is_logger を参照)。
+struct LbLogger {
+    void info(const char* fmt, ...) {
+        char buf[512];
+        va_list ap; va_start(ap, fmt);
+        vsnprintf(buf, sizeof(buf), fmt, ap); va_end(ap);
+        __android_log_print(ANDROID_LOG_INFO, "LiveBoard", "%s", buf);
+    }
+    void debug(const char* fmt, ...) {
+        char buf[512];
+        va_list ap; va_start(ap, fmt);
+        vsnprintf(buf, sizeof(buf), fmt, ap); va_end(ap);
+        __android_log_print(ANDROID_LOG_DEBUG, "LiveBoard", "%s", buf);
+    }
+    void error(const char* fmt, ...) {
+        char buf[512];
+        va_list ap; va_start(ap, fmt);
+        vsnprintf(buf, sizeof(buf), fmt, ap); va_end(ap);
+        __android_log_print(ANDROID_LOG_ERROR, "LiveBoard", "%s", buf);
+    }
+    void warning(const char* fmt, ...) {
+        char buf[512];
+        va_list ap; va_start(ap, fmt);
+        vsnprintf(buf, sizeof(buf), fmt, ap); va_end(ap);
+        __android_log_print(ANDROID_LOG_WARN, "LiveBoard", "%s", buf);
+    }
+    void critical(const char* fmt, ...) {
+        char buf[512];
+        va_list ap; va_start(ap, fmt);
+        vsnprintf(buf, sizeof(buf), fmt, ap); va_end(ap);
+        __android_log_print(ANDROID_LOG_FATAL, "LiveBoard", "%s", buf);
+    }
+};
+LbLogger lbLogger;
+
+// ---------------------------------------------------------------------------
+// 書き出し先
+// ---------------------------------------------------------------------------
+// ModData の決まりの場所 (Quest の mod はここに自分のファイルを置く)。
+// フェーズ1の確認用。あとで実機で合っているか確かめる。
+const char* kOutDir = "/sdcard/ModData/com.beatgames.beatsaber/Mods/liveboard";
+const char* kOutFile = "/sdcard/ModData/com.beatgames.beatsaber/Mods/liveboard/standings.txt";
+
+void writeStandings(GlobalNamespace::MultiplayerScoreProvider* self, int writeCount) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    fs::create_directories(kOutDir, ec);
+
+    std::ofstream out(kOutFile, std::ios::trunc);
+    if (!out) {
+        lbLog("standings.txt が開けなかった (書き込み %d 回目)", writeCount);
+        return;
+    }
+
+    out << "LiveBoard standings (書き込み " << writeCount << " 回目)\n";
+    out << "マルチの曲の途中の順位表だよ。1秒に1回書き換わる。\n";
+
+    if (!self->get_scoresAvailable()) {
+        out << "まだスコアが届いていない (scoresAvailable=false)\n";
+        return;
+    }
+
+    auto ranked = self->get_rankedPlayers();
+    if (!ranked) {
+        out << "順位表がまだ無い (rankedPlayers=null)\n";
+        return;
+    }
+
+    int count = ranked->get_Count();
+    out << "人数: " << count << "\n";
+    for (int i = 0; i < count; i++) {
+        auto player = ranked->get_Item(i);
+        if (!player) {
+            out << (i + 1) << ". (データなし)\n";
+            continue;
+        }
+        std::string name = std::string(player->get_userName());
+        int score = player->get_score();
+        out << (i + 1) << ". " << name << " " << score;
+        if (player->get_isMe()) out << " (あなた)";
+        if (player->get_isFailed()) out << " (失敗)";
+        if (!player->get_isConnected()) out << " (切断)";
+        out << "\n";
+    }
+}
+
+// Update() が毎フレーム呼ばれるので、1秒に1回だけ書き出す。
+void onProviderUpdate(GlobalNamespace::MultiplayerScoreProvider* self) {
+    static bool firstSeen = false;
+    static std::chrono::steady_clock::time_point lastWrite{};
+    static int writeCount = 0;
+
+    if (!firstSeen) {
+        firstSeen = true;
+        lbLog("MultiplayerScoreProvider を掴んだよ (マルチの曲が始まった)");
+    }
+
+    auto now = std::chrono::steady_clock::now();
+    if (writeCount > 0 && now - lastWrite < std::chrono::seconds(1)) return;
+    lastWrite = now;
+    writeCount++;
+
+    try {
+        writeStandings(self, writeCount);
+    } catch (...) {
+        // 何か変なことが起きても、ゲームを巻き込まない。
+        lbLog("順位表の書き出しで例外を無視した");
+    }
+}
+
+} // namespace
+
+// ---------------------------------------------------------------------------
+// フック: MultiplayerScoreProvider::Update() に相乗りする
+// ---------------------------------------------------------------------------
+// この部品はマルチの曲の中でしか存在しない。だから Update() が呼ばれる
+// こと自体が「今マルチの曲の中にいる」証拠になる。
+MAKE_HOOK_MATCH(MultiplayerScoreProvider_Update,
+                &GlobalNamespace::MultiplayerScoreProvider::Update,
+                void, GlobalNamespace::MultiplayerScoreProvider* self) {
+    // まず元の処理をそのまま動かす (ゲームの動きは変えない)。
+    MultiplayerScoreProvider_Update(self);
+    // そのあとで順位表を読み取る。
+    onProviderUpdate(self);
+}
+
+// ---------------------------------------------------------------------------
+// scotland2 の入口 (HelloSos と同じ形)
+// ---------------------------------------------------------------------------
+extern "C" void setup(CModInfo* info) {
+    info->id = ID;
+    info->version = VERSION;
+    info->version_long = 0;
+}
+
+extern "C" void load() {
+    lbLog("LiveBoard を読み込んだよ (フェーズ1: 順位表をファイルに書くだけ)");
+}
+
+extern "C" void late_load() {
+    // il2cpp の関数を解決してからフックを取り付ける。
+    il2cpp_functions::Init();
+    INSTALL_HOOK(lbLogger, MultiplayerScoreProvider_Update);
+    lbLog("LiveBoard のフックを取り付けたよ");
+}
