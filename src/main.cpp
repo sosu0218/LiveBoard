@@ -46,6 +46,7 @@
 #include "beatsaber-hook/shared/utils/hooking.hpp"
 #include "beatsaber-hook/shared/utils/il2cpp-functions.hpp"
 #include "GlobalNamespace/MultiplayerScoreProvider.hpp"
+#include "UnityEngine/GameObject.hpp"
 
 // LB_ID / LB_VERSION は CMakeLists.txt から渡される。
 // (ID という名前は fmt のヘッダーと衝突するので使わない)
@@ -53,7 +54,7 @@
 #define LB_ID "liveboard"
 #endif
 #ifndef LB_VERSION
-#define LB_VERSION "0.1.5"
+#define LB_VERSION "0.1.6"
 #endif
 
 namespace {
@@ -304,6 +305,33 @@ MAKE_HOOK_MATCH(MultiplayerScoreProvider_GetPositionOfPlayer,
     return result;
 }
 
+// 診断1: 順位データの入れ物が作られた瞬間。これが来れば「曲の準備で部品は生まれてる」。
+MAKE_HOOK_MATCH(MultiplayerScoreProvider_Ctor,
+                &GlobalNamespace::MultiplayerScoreProvider::_ctor,
+                void, GlobalNamespace::MultiplayerScoreProvider* self) {
+    MultiplayerScoreProvider_Ctor(self);
+    static bool firstCtor = false;
+    if (!firstCtor) {
+        firstCtor = true;
+        signalFolder("sig_provider_ctor");
+        noteDownload("provider ctor: 順位データの入れ物が作られたよ");
+    }
+}
+
+// 診断2 (カナリア): ゲーム中ずっと呼ばれ続ける Unity の基本メソッド。
+// これすら鳴らなければ、フックの仕組み自体がこの mod では働いていない。
+MAKE_HOOK_MATCH(GameObject_SetActive,
+                &UnityEngine::GameObject::SetActive,
+                void, UnityEngine::GameObject* self, bool value) {
+    GameObject_SetActive(self, value);
+    static bool firstCanary = false;
+    if (!firstCanary) {
+        firstCanary = true;
+        signalFolder("sig_canary_ok");
+        noteDownload("canary: フックの仕組みは生きてるよ");
+    }
+}
+
 // ---------------------------------------------------------------------------
 // scotland2 の入口 (HelloSos と同じ形)
 // ---------------------------------------------------------------------------
@@ -318,7 +346,7 @@ extern "C" void setup(CModInfo* info) {
     {
         std::error_code ec;
         std::filesystem::create_directories(
-            "/sdcard/ModData/com.beatgames.beatsaber/Mods/liveboard_v015_ran", ec);
+            "/sdcard/ModData/com.beatgames.beatsaber/Mods/liveboard_v016_ran", ec);
     }
 }
 
@@ -332,8 +360,16 @@ extern "C" void late_load() {
     signalFolder("sig_late_load_ok");
     // il2cpp の関数を解決してからフックを取り付ける。
     il2cpp_functions::Init();
+    // 取り付ける前に、対象のメソッドが見つかるかを自分で確かめて目印に残す。
+    // (INSTALL_HOOK の失敗はログにしか出なくて、実機では読めないので)
+    noteDownload(Hook_MultiplayerScoreProvider_Update::getInfo() ? "info update: found" : "info update: MISSING");
+    noteDownload(Hook_MultiplayerScoreProvider_GetPositionOfPlayer::getInfo() ? "info getpos: found" : "info getpos: MISSING");
+    noteDownload(Hook_MultiplayerScoreProvider_Ctor::getInfo() ? "info ctor: found" : "info ctor: MISSING");
+    noteDownload(Hook_GameObject_SetActive::getInfo() ? "info canary: found" : "info canary: MISSING");
     INSTALL_HOOK(lbLogger, MultiplayerScoreProvider_Update);
     INSTALL_HOOK(lbLogger, MultiplayerScoreProvider_GetPositionOfPlayer);
+    INSTALL_HOOK(lbLogger, MultiplayerScoreProvider_Ctor);
+    INSTALL_HOOK(lbLogger, GameObject_SetActive);
     lbLog("LiveBoard のフックを取り付けたよ");
     appendMarker("late_load: フック設置まで進んだよ");
     signalFolder("sig_hook_ok");
