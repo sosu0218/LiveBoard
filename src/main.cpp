@@ -125,11 +125,6 @@ const char* kMarkerFile = "/sdcard/ModData/com.beatgames.beatsaber/Mods/liveboar
 const char* kDownloadMarker = "/sdcard/Download/liveboard-loaded.txt";
 const char* kDownloadStandings = "/sdcard/Download/liveboard-standings.txt";
 
-// ダウンロード側の目印ファイルに1行足す。ドキュメント経由で読める実績のある場所。
-void noteDownload(const char* line) {
-    writeLineRaw(kDownloadMarker, line);
-}
-
 int writeLineRaw(const char* path, const char* line) {
     int fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0666);
     if (fd < 0) return errno;
@@ -137,6 +132,11 @@ int writeLineRaw(const char* path, const char* line) {
     write(fd, "\n", 1);
     close(fd);
     return 0;
+}
+
+// ダウンロード側の目印ファイルに1行足す。ドキュメント経由で読める実績のある場所。
+void noteDownload(const char* line) {
+    writeLineRaw(kDownloadMarker, line);
 }
 
 void appendMarker(const char* line) {
