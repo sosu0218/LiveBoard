@@ -53,7 +53,7 @@
 #define LB_ID "liveboard"
 #endif
 #ifndef LB_VERSION
-#define LB_VERSION "0.1.1"
+#define LB_VERSION "0.1.2"
 #endif
 
 namespace {
@@ -144,7 +144,25 @@ void appendMarker(const char* line) {
     } else {
         snprintf(buf, sizeof(buf), "%s", line);
     }
-    writeLineRaw(kDownloadMarker, buf);
+    int derr = writeLineRaw(kDownloadMarker, buf);
+    // ファイルが実機で見えない問題の切り分け用: 結果をフォルダ名でも残す。
+    // フォルダはファイルアプリに確実に表示されるので、目印として使える。
+    char sig[128];
+    snprintf(sig, sizeof(sig), "sig_write_moddata_%s", err == 0 ? "ok" : "ng");
+    fs::create_directories(std::string(kOutDir) + "/" + sig, ec);
+    if (err != 0) {
+        snprintf(sig, sizeof(sig), "sig_errno_%d", err);
+        fs::create_directories(std::string(kOutDir) + "/" + sig, ec);
+    }
+    snprintf(sig, sizeof(sig), "sig_write_download_%s", derr == 0 ? "ok" : "ng");
+    fs::create_directories(std::string(kOutDir) + "/" + sig, ec);
+}
+
+// 状態をフォルダ名で残す合図。ファイルが見えない環境でも、これで伝わる。
+void signalFolder(const char* name) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    fs::create_directories(std::string(kOutDir) + "/" + name, ec);
 }
 
 void writeStandings(GlobalNamespace::MultiplayerScoreProvider* self, int writeCount) {
@@ -171,6 +189,7 @@ void writeStandings(GlobalNamespace::MultiplayerScoreProvider* self, int writeCo
     if (!self->get_scoresAvailable()) {
         out << "まだスコアが届いていない (scoresAvailable=false)\n";
         flushToFile();
+        signalFolder("sig_scores_waiting");
         return;
     }
 
@@ -185,6 +204,11 @@ void writeStandings(GlobalNamespace::MultiplayerScoreProvider* self, int writeCo
     // Count は IReadOnlyCollection 側の持ち物なので、変換メソッドで取りに行く。
     int count = ranked->i___System__Collections__Generic__IReadOnlyCollection_1_T_()->get_Count();
     out << "人数: " << count << "\n";
+    {
+        char sig[64];
+        snprintf(sig, sizeof(sig), "sig_players_%d", count);
+        signalFolder(sig);
+    }
     for (int i = 0; i < count; i++) {
         auto player = ranked->get_Item(i);
         if (!player) {
@@ -211,6 +235,7 @@ void onProviderUpdate(GlobalNamespace::MultiplayerScoreProvider* self) {
     if (!firstSeen) {
         firstSeen = true;
         lbLog("MultiplayerScoreProvider を掴んだよ (マルチの曲が始まった)");
+        signalFolder("sig_provider_seen");
     }
 
     auto now = std::chrono::steady_clock::now();
@@ -250,17 +275,21 @@ extern "C" void setup(CModInfo* info) {
     info->version = LB_VERSION;
     info->version_long = 0;
     appendMarker("setup: ローダーが mod を認識したよ");
+    signalFolder("sig_setup_ok");
 }
 
 extern "C" void load() {
     lbLog("LiveBoard を読み込んだよ (フェーズ1: 順位表をファイルに書くだけ)");
     appendMarker("load: mod が読み込まれたよ");
+    signalFolder("sig_load_ok");
 }
 
 extern "C" void late_load() {
+    signalFolder("sig_late_load_ok");
     // il2cpp の関数を解決してからフックを取り付ける。
     il2cpp_functions::Init();
     INSTALL_HOOK(lbLogger, MultiplayerScoreProvider_Update);
     lbLog("LiveBoard のフックを取り付けたよ");
     appendMarker("late_load: フック設置まで進んだよ");
+    signalFolder("sig_hook_ok");
 }
