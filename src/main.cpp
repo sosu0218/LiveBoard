@@ -53,7 +53,7 @@
 #define LB_ID "liveboard"
 #endif
 #ifndef LB_VERSION
-#define LB_VERSION "0.1.4"
+#define LB_VERSION "0.1.5"
 #endif
 
 namespace {
@@ -123,6 +123,12 @@ const char* kMarkerFile = "/sdcard/ModData/com.beatgames.beatsaber/Mods/liveboar
 // 置き場所も2か所 (ModData と Download) にして、片方でも残れば切り分けられる。
 // ModData への書き込みが失敗したら、理由 (errno) を Download 側に書き残す。
 const char* kDownloadMarker = "/sdcard/Download/liveboard-loaded.txt";
+const char* kDownloadStandings = "/sdcard/Download/liveboard-standings.txt";
+
+// ダウンロード側の目印ファイルに1行足す。ドキュメント経由で読める実績のある場所。
+void noteDownload(const char* line) {
+    writeLineRaw(kDownloadMarker, line);
+}
 
 int writeLineRaw(const char* path, const char* line) {
     int fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0666);
@@ -171,16 +177,22 @@ void writeStandings(GlobalNamespace::MultiplayerScoreProvider* self, int writeCo
     fs::create_directories(kOutDir, ec);
 
     // 中身はメモリ上で組み立ててから、最後に POSIX で一気に書く (ofstream は使わない)。
+    // ModData と Download の両方に同じ内容を書く (Download はドキュメント経由で読める)。
     std::ostringstream out;
     auto flushToFile = [&]() {
         std::string text = out.str();
         int fd = open(kOutFile, O_WRONLY | O_CREAT | O_TRUNC, 0666);
         if (fd < 0) {
             lbLog("standings.txt が開けなかった (書き込み %d 回目)", writeCount);
-            return;
+        } else {
+            write(fd, text.data(), text.size());
+            close(fd);
         }
-        write(fd, text.data(), text.size());
-        close(fd);
+        int fd2 = open(kDownloadStandings, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+        if (fd2 >= 0) {
+            write(fd2, text.data(), text.size());
+            close(fd2);
+        }
     };
 
     out << "LiveBoard standings (書き込み " << writeCount << " 回目)\n";
@@ -204,6 +216,15 @@ void writeStandings(GlobalNamespace::MultiplayerScoreProvider* self, int writeCo
     // Count は IReadOnlyCollection 側の持ち物なので、変換メソッドで取りに行く。
     int count = ranked->i___System__Collections__Generic__IReadOnlyCollection_1_T_()->get_Count();
     out << "人数: " << count << "\n";
+    {
+        static int lastNotedCount = -1;
+        if (count != lastNotedCount) {
+            lastNotedCount = count;
+            char note[128];
+            snprintf(note, sizeof(note), "standings: %d 人の順位を書いたよ", count);
+            noteDownload(note);
+        }
+    }
     {
         char sig[64];
         snprintf(sig, sizeof(sig), "sig_players_%d", count);
@@ -236,6 +257,7 @@ void onProviderUpdate(GlobalNamespace::MultiplayerScoreProvider* self) {
         firstSeen = true;
         lbLog("MultiplayerScoreProvider を掴んだよ (マルチの曲が始まった)");
         signalFolder("sig_provider_seen");
+        noteDownload("provider: マルチの曲で順位データを掴んだよ");
     }
 
     auto now = std::chrono::steady_clock::now();
@@ -296,7 +318,7 @@ extern "C" void setup(CModInfo* info) {
     {
         std::error_code ec;
         std::filesystem::create_directories(
-            "/sdcard/ModData/com.beatgames.beatsaber/Mods/liveboard_v014_ran", ec);
+            "/sdcard/ModData/com.beatgames.beatsaber/Mods/liveboard_v015_ran", ec);
     }
 }
 
