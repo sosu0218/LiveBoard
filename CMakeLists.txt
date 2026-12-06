@@ -25,21 +25,36 @@ add_library(liveboard SHARED
     src/main.cpp
 )
 
-target_compile_definitions(liveboard PRIVATE
-    ID="${MOD_ID}"
-    VERSION="${MOD_VERSION}"
-)
-
 target_include_directories(liveboard PRIVATE
     include
     ${CMAKE_CURRENT_SOURCE_DIR}/extern/includes
 )
 
-# 依存 (beatsaber-hook / bs-cordl / scotland2) の設定を取り込む。
-# qpm restore が extern/cmake.cmake を作る。
-if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/extern/cmake.cmake)
-    include(${CMAKE_CURRENT_SOURCE_DIR}/extern/cmake.cmake)
-endif()
+# 依存 (beatsaber-hook / bs-cordl / scotland2 / fmt など) の設定を取り込む。
+# qpm restore がプロジェクト直下に作る2ファイルが正解だった (2026-12-06 実機確認):
+#   - qpm_defines.cmake: COMPILE_ID や EXTERN_DIR を決める (先に読む)
+#   - extern.cmake: 全依存の include パス (fmt や bs-cordl/include 含む) と
+#     extern/libs の .so 全部のリンクを設定する
+# extern/cmake.cmake というファイルは存在しないので、以前の書き方では
+# fmt/base.h が見つからずビルドが落ちていた。
+include(${CMAKE_CURRENT_SOURCE_DIR}/qpm_defines.cmake)
+include(${CMAKE_CURRENT_SOURCE_DIR}/extern.cmake)
+
+# beatsaber-hook のフックは、土台の関数 (A64HookFunction など) の実物が
+# libbeatsaber-hook.so に入っていないので、公式テンプレートと同じく
+# beatsaber-hook の shared/inline-hook のソースを自前で一緒に組み立てる。
+RECURSE_FILES(src_inline_hook_c ${EXTERN_DIR}/includes/beatsaber-hook/shared/inline-hook/*.c)
+RECURSE_FILES(src_inline_hook_cpp ${EXTERN_DIR}/includes/beatsaber-hook/shared/inline-hook/*.cpp)
+target_sources(liveboard PRIVATE ${src_inline_hook_c} ${src_inline_hook_cpp})
+
+# qpm_defines.cmake が MOD_ID を "LiveBoard" (名前由来) に上書きするので、
+# mod の id はここで小文字に固定し直す。
+# 名前は LB_ID / LB_VERSION にすること: ID というマクロ名は fmt のヘッダー内の
+# テンプレート引数名と衝突して、fmt が壊れる (2026-12-06 実機確認)。
+target_compile_definitions(liveboard PRIVATE
+    LB_ID="liveboard"
+    LB_VERSION="0.1.0"
+)
 
 # Android 標準のログ (logcat) 用ライブラリだけリンクする。
 target_link_libraries(liveboard PRIVATE log)
