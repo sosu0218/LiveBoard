@@ -33,6 +33,7 @@
 
 #include <cerrno>
 #include <chrono>
+#include <cstddef>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
@@ -46,6 +47,8 @@
 #include "beatsaber-hook/shared/utils/hooking.hpp"
 #include "beatsaber-hook/shared/utils/il2cpp-functions.hpp"
 #include "GlobalNamespace/MultiplayerScoreProvider.hpp"
+#include "GlobalNamespace/MultiplayerLeaderboardPanelController.hpp"
+#include "GlobalNamespace/MultiplayerPositionHUDController.hpp"
 #include "UnityEngine/GameObject.hpp"
 
 // LB_ID / LB_VERSION は CMakeLists.txt から渡される。
@@ -54,7 +57,7 @@
 #define LB_ID "liveboard"
 #endif
 #ifndef LB_VERSION
-#define LB_VERSION "0.1.7"
+#define LB_VERSION "0.1.8"
 #endif
 
 namespace {
@@ -305,6 +308,51 @@ MAKE_HOOK_MATCH(MultiplayerScoreProvider_GetPositionOfPlayer,
     return result;
 }
 
+// オブジェクトの中のポインタ欄を、場所 (オフセット) で直接読む小さな道具。
+// bs-cordl の def ファイルに欄の場所が書いてあるので、それを使う。
+template <typename T>
+T* readPtrField(void* obj, std::size_t offset) {
+    if (!obj) return nullptr;
+    return *reinterpret_cast<T**>(reinterpret_cast<char*>(obj) + offset);
+}
+
+// 本命1 (ロビー): ロビーの順位ボードの部品は、毎フレーム Update が呼ばれて、
+// 中に順位データの入れ物 (_scoreProvider, 場所 0x28) を持っている。
+// 入れ物本人は静かでも、こちらの Update 経由ならデータに触れる。
+MAKE_HOOK_MATCH(MultiplayerLeaderboardPanelController_Update,
+                &GlobalNamespace::MultiplayerLeaderboardPanelController::Update,
+                void, GlobalNamespace::MultiplayerLeaderboardPanelController* self) {
+    MultiplayerLeaderboardPanelController_Update(self);
+    static bool firstPanel = false;
+    auto* provider = readPtrField<GlobalNamespace::MultiplayerScoreProvider>(self, 0x28);
+    if (provider) {
+        if (!firstPanel) {
+            firstPanel = true;
+            signalFolder("sig_panel_seen");
+            noteDownload("panel: ロビーのボード経由で入れ物を掴んだよ");
+        }
+        onProviderUpdate(provider);
+    }
+}
+
+// 本命2 (曲の中): 曲中の順位表示 (何位か出す部品) も Update を持ち、
+// 同じ入れ物 (_scoreProvider, 場所 0x40) を持っている。
+MAKE_HOOK_MATCH(MultiplayerPositionHUDController_Update,
+                &GlobalNamespace::MultiplayerPositionHUDController::Update,
+                void, GlobalNamespace::MultiplayerPositionHUDController* self) {
+    MultiplayerPositionHUDController_Update(self);
+    static bool firstHud = false;
+    auto* provider = readPtrField<GlobalNamespace::MultiplayerScoreProvider>(self, 0x40);
+    if (provider) {
+        if (!firstHud) {
+            firstHud = true;
+            signalFolder("sig_hud_seen");
+            noteDownload("hud: 曲中の順位表示経由で入れ物を掴んだよ");
+        }
+        onProviderUpdate(provider);
+    }
+}
+
 // 診断 (カナリア): ゲーム中ずっと呼ばれ続ける Unity の基本メソッド。
 // これすら鳴らなければ、フックの仕組み自体がこの mod では働いていない。
 MAKE_HOOK_MATCH(GameObject_SetActive,
@@ -333,7 +381,7 @@ extern "C" void setup(CModInfo* info) {
     {
         std::error_code ec;
         std::filesystem::create_directories(
-            "/sdcard/ModData/com.beatgames.beatsaber/Mods/liveboard_v017_ran", ec);
+            "/sdcard/ModData/com.beatgames.beatsaber/Mods/liveboard_v018_ran", ec);
     }
 }
 
@@ -352,9 +400,13 @@ extern "C" void late_load() {
     noteDownload(Hook_MultiplayerScoreProvider_Update::getInfo() ? "info update: found" : "info update: MISSING");
     noteDownload(Hook_MultiplayerScoreProvider_GetPositionOfPlayer::getInfo() ? "info getpos: found" : "info getpos: MISSING");
     noteDownload(Hook_GameObject_SetActive::getInfo() ? "info canary: found" : "info canary: MISSING");
+    noteDownload(Hook_MultiplayerLeaderboardPanelController_Update::getInfo() ? "info panel: found" : "info panel: MISSING");
+    noteDownload(Hook_MultiplayerPositionHUDController_Update::getInfo() ? "info hud: found" : "info hud: MISSING");
     INSTALL_HOOK(lbLogger, MultiplayerScoreProvider_Update);
     INSTALL_HOOK(lbLogger, MultiplayerScoreProvider_GetPositionOfPlayer);
     INSTALL_HOOK(lbLogger, GameObject_SetActive);
+    INSTALL_HOOK(lbLogger, MultiplayerLeaderboardPanelController_Update);
+    INSTALL_HOOK(lbLogger, MultiplayerPositionHUDController_Update);
     lbLog("LiveBoard のフックを取り付けたよ");
     appendMarker("late_load: フック設置まで進んだよ");
     signalFolder("sig_hook_ok");
