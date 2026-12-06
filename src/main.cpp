@@ -55,6 +55,7 @@
 #include "System/Type.hpp"
 #include "UnityEngine/GameObject.hpp"
 #include "UnityEngine/Object.hpp"
+#include "UnityEngine/Resources.hpp"
 
 // LB_ID / LB_VERSION は CMakeLists.txt から渡される。
 // (ID という名前は fmt のヘッダーと衝突するので使わない)
@@ -62,7 +63,7 @@
 #define LB_ID "liveboard"
 #endif
 #ifndef LB_VERSION
-#define LB_VERSION "0.1.10"
+#define LB_VERSION "0.1.11"
 #endif
 
 namespace {
@@ -395,7 +396,26 @@ MAKE_HOOK_MATCH(GameObject_SetActive,
                 noteDownload("search: 探し方1で例外が出た");
             }
         }
-        // 探し方その2: 型オブジェクトを渡して探す (非汎用版)
+        // 対照実験: スコア係は曲中に必ず存在する。これも探せないなら、
+        // 「探す機能」自体がこの mod からは使えていないことになる。
+        try {
+            auto* control = UnityEngine::Object::FindObjectOfType<GlobalNamespace::ScoreController*>(true);
+            if (control) {
+                static bool firstControl = false;
+                if (!firstControl) {
+                    firstControl = true;
+                    signalFolder("sig_control_ok");
+                    noteDownload("control: スコア係は探せた (探す機能は正常)");
+                }
+            }
+        } catch (...) {
+            static bool notedExC = false;
+            if (!notedExC) {
+                notedExC = true;
+                noteDownload("control: 対照実験で例外が出た");
+            }
+        }
+        // 探し方その3: Resources の全探索 (シーン外・非表示も含めて全部数える)
         try {
             static ::System::Type* providerTypeObj = nullptr;
             if (!providerTypeObj) {
@@ -403,22 +423,23 @@ MAKE_HOOK_MATCH(GameObject_SetActive,
                 const Il2CppType* t = il2cpp_functions::class_get_type(klass);
                 providerTypeObj = reinterpret_cast<::System::Type*>(il2cpp_functions::type_get_object(t));
             }
-            auto found = UnityEngine::Object::FindObjectOfType(providerTypeObj, true);
-            auto* provider2 = found.ptr() ? reinterpret_cast<GlobalNamespace::MultiplayerScoreProvider*>(found.ptr()) : nullptr;
-            if (provider2) {
-                static bool firstFound2 = false;
-                if (!firstFound2) {
-                    firstFound2 = true;
-                    signalFolder("sig_found_provider2");
-                    noteDownload("search2: 探し方2でも見つけたよ");
+            auto all = UnityEngine::Resources::FindObjectsOfTypeAll(providerTypeObj);
+            int count = all ? static_cast<int>(all.size()) : 0;
+            if (count > 0) {
+                static bool firstAll = false;
+                if (!firstAll) {
+                    firstAll = true;
+                    signalFolder("sig_all_found");
+                    noteDownload("all: 入れ物が見つかったよ");
                 }
-                onProviderUpdate(provider2);
+                auto* provider3 = reinterpret_cast<GlobalNamespace::MultiplayerScoreProvider*>(all[0].ptr());
+                if (provider3) onProviderUpdate(provider3);
             }
         } catch (...) {
-            static bool notedEx2 = false;
-            if (!notedEx2) {
-                notedEx2 = true;
-                noteDownload("search2: 探し方2で例外が出た");
+            static bool notedEx3 = false;
+            if (!notedEx3) {
+                notedEx3 = true;
+                noteDownload("all: 全探索で例外が出た");
             }
         }
     }
@@ -487,7 +508,7 @@ extern "C" void setup(CModInfo* info) {
     {
         std::error_code ec;
         std::filesystem::create_directories(
-            "/sdcard/ModData/com.beatgames.beatsaber/Mods/liveboard_v0110_ran", ec);
+            "/sdcard/ModData/com.beatgames.beatsaber/Mods/liveboard_v0111_ran", ec);
     }
 }
 
