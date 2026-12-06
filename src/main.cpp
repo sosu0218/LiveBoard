@@ -31,12 +31,17 @@
 
 #include <android/log.h>
 
+#include <cerrno>
 #include <chrono>
 #include <cstdarg>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
-#include <fstream>
+#include <sstream>
 #include <string>
+
+#include <fcntl.h>
+#include <unistd.h>
 
 #include "beatsaber-hook/shared/utils/hooking.hpp"
 #include "beatsaber-hook/shared/utils/il2cpp-functions.hpp"
@@ -48,7 +53,7 @@
 #define LB_ID "liveboard"
 #endif
 #ifndef LB_VERSION
-#define LB_VERSION "0.1.0"
+#define LB_VERSION "0.1.1"
 #endif
 
 namespace {
@@ -113,16 +118,33 @@ const char* kOutFile = "/sdcard/ModData/com.beatgames.beatsaber/Mods/liveboard/s
 const char* kMarkerFile = "/sdcard/ModData/com.beatgames.beatsaber/Mods/liveboard/loaded.txt";
 
 // 診断用の目印ファイルに1行書き足す。
-// ゲームが mod を読み込んだ時点で setup() から呼ばれるので、
-// 「mod が読み込まれたか」「フック設置まで進んだか」をファイルで切り分けられる。
+// 実機テスト1回目で「フォルダはできるのに ofstream のファイルが残らない」
+// という症状が出たので、C++ の stream はやめて POSIX の open/write で書く。
+// 置き場所も2か所 (ModData と Download) にして、片方でも残れば切り分けられる。
+// ModData への書き込みが失敗したら、理由 (errno) を Download 側に書き残す。
+const char* kDownloadMarker = "/sdcard/Download/liveboard-loaded.txt";
+
+int writeLineRaw(const char* path, const char* line) {
+    int fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0666);
+    if (fd < 0) return errno;
+    write(fd, line, strlen(line));
+    write(fd, "\n", 1);
+    close(fd);
+    return 0;
+}
+
 void appendMarker(const char* line) {
     namespace fs = std::filesystem;
     std::error_code ec;
     fs::create_directories(kOutDir, ec);
-    std::ofstream out(kMarkerFile, std::ios::app);
-    if (out) {
-        out << line << "\n";
+    int err = writeLineRaw(kMarkerFile, line);
+    char buf[512];
+    if (err != 0) {
+        snprintf(buf, sizeof(buf), "%s (ModData failed errno=%d)", line, err);
+    } else {
+        snprintf(buf, sizeof(buf), "%s", line);
     }
+    writeLineRaw(kDownloadMarker, buf);
 }
 
 void writeStandings(GlobalNamespace::MultiplayerScoreProvider* self, int writeCount) {
@@ -130,23 +152,32 @@ void writeStandings(GlobalNamespace::MultiplayerScoreProvider* self, int writeCo
     std::error_code ec;
     fs::create_directories(kOutDir, ec);
 
-    std::ofstream out(kOutFile, std::ios::trunc);
-    if (!out) {
-        lbLog("standings.txt が開けなかった (書き込み %d 回目)", writeCount);
-        return;
-    }
+    // 中身はメモリ上で組み立ててから、最後に POSIX で一気に書く (ofstream は使わない)。
+    std::ostringstream out;
+    auto flushToFile = [&]() {
+        std::string text = out.str();
+        int fd = open(kOutFile, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+        if (fd < 0) {
+            lbLog("standings.txt が開けなかった (書き込み %d 回目)", writeCount);
+            return;
+        }
+        write(fd, text.data(), text.size());
+        close(fd);
+    };
 
     out << "LiveBoard standings (書き込み " << writeCount << " 回目)\n";
     out << "マルチの曲の途中の順位表だよ。1秒に1回書き換わる。\n";
 
     if (!self->get_scoresAvailable()) {
         out << "まだスコアが届いていない (scoresAvailable=false)\n";
+        flushToFile();
         return;
     }
 
     auto ranked = self->get_rankedPlayers();
     if (!ranked) {
         out << "順位表がまだ無い (rankedPlayers=null)\n";
+        flushToFile();
         return;
     }
 
@@ -168,6 +199,7 @@ void writeStandings(GlobalNamespace::MultiplayerScoreProvider* self, int writeCo
         if (!player->get_isConnected()) out << " (切断)";
         out << "\n";
     }
+    flushToFile();
 }
 
 // Update() が毎フレーム呼ばれるので、1秒に1回だけ書き出す。
@@ -217,6 +249,7 @@ extern "C" void setup(CModInfo* info) {
     info->id = LB_ID;
     info->version = LB_VERSION;
     info->version_long = 0;
+    appendMarker("setup: ローダーが mod を認識したよ");
 }
 
 extern "C" void load() {
