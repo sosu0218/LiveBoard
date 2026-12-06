@@ -53,7 +53,7 @@
 #define LB_ID "liveboard"
 #endif
 #ifndef LB_VERSION
-#define LB_VERSION "0.1.2"
+#define LB_VERSION "0.1.3"
 #endif
 
 namespace {
@@ -276,6 +276,13 @@ extern "C" void setup(CModInfo* info) {
     info->version_long = 0;
     appendMarker("setup: ローダーが mod を認識したよ");
     signalFolder("sig_setup_ok");
+    // 版ごとに名前が変わる隣のフォルダ。Mods の一覧でこれが見えたら、
+    // この版のコードが本当に動いた動かぬ証拠になる。
+    {
+        std::error_code ec;
+        std::filesystem::create_directories(
+            "/sdcard/ModData/com.beatgames.beatsaber/Mods/liveboard_v013_ran", ec);
+    }
 }
 
 extern "C" void load() {
