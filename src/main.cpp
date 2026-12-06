@@ -49,7 +49,10 @@
 #include "GlobalNamespace/MultiplayerScoreProvider.hpp"
 #include "GlobalNamespace/MultiplayerLeaderboardPanelController.hpp"
 #include "GlobalNamespace/MultiplayerPositionHUDController.hpp"
+#include "GlobalNamespace/MultiplayerPositionDisplay.hpp"
+#include "GlobalNamespace/MultiplayerScoreRingManager.hpp"
 #include "GlobalNamespace/ScoreController.hpp"
+#include "System/Type.hpp"
 #include "UnityEngine/GameObject.hpp"
 #include "UnityEngine/Object.hpp"
 
@@ -59,7 +62,7 @@
 #define LB_ID "liveboard"
 #endif
 #ifndef LB_VERSION
-#define LB_VERSION "0.1.9"
+#define LB_VERSION "0.1.10"
 #endif
 
 namespace {
@@ -373,6 +376,7 @@ MAKE_HOOK_MATCH(GameObject_SetActive,
     auto now = std::chrono::steady_clock::now();
     if (now - lastSearch >= std::chrono::seconds(1)) {
         lastSearch = now;
+        // 探し方その1: 型を指定して探す (汎用版)
         try {
             auto* provider = UnityEngine::Object::FindObjectOfType<GlobalNamespace::MultiplayerScoreProvider*>(true);
             if (provider) {
@@ -385,8 +389,73 @@ MAKE_HOOK_MATCH(GameObject_SetActive,
                 onProviderUpdate(provider);
             }
         } catch (...) {
-            // 探しものが失敗してもゲームは止めない。
+            static bool notedEx1 = false;
+            if (!notedEx1) {
+                notedEx1 = true;
+                noteDownload("search: 探し方1で例外が出た");
+            }
         }
+        // 探し方その2: 型オブジェクトを渡して探す (非汎用版)
+        try {
+            static ::System::Type* providerTypeObj = nullptr;
+            if (!providerTypeObj) {
+                auto* klass = classof(GlobalNamespace::MultiplayerScoreProvider*);
+                const Il2CppType* t = il2cpp_functions::class_get_type(klass);
+                providerTypeObj = reinterpret_cast<::System::Type*>(il2cpp_functions::type_get_object(t));
+            }
+            auto found = UnityEngine::Object::FindObjectOfType(providerTypeObj, true);
+            auto* provider2 = found.ptr() ? reinterpret_cast<GlobalNamespace::MultiplayerScoreProvider*>(found.ptr()) : nullptr;
+            if (provider2) {
+                static bool firstFound2 = false;
+                if (!firstFound2) {
+                    firstFound2 = true;
+                    signalFolder("sig_found_provider2");
+                    noteDownload("search2: 探し方2でも見つけたよ");
+                }
+                onProviderUpdate(provider2);
+            }
+        } catch (...) {
+            static bool notedEx2 = false;
+            if (!notedEx2) {
+                notedEx2 = true;
+                noteDownload("search2: 探し方2で例外が出た");
+            }
+        }
+    }
+}
+
+// 本命3 (曲の中): 曲中の順位表示まわりの部品は Start がシーン読み込み時に
+// 1回だけ呼ばれる。Update が止められていても Start は呼ばれることが多い。
+// どちらも入れ物 (_scoreProvider) を持っている。
+MAKE_HOOK_MATCH(MultiplayerPositionDisplay_Start,
+                &GlobalNamespace::MultiplayerPositionDisplay::Start,
+                void, GlobalNamespace::MultiplayerPositionDisplay* self) {
+    MultiplayerPositionDisplay_Start(self);
+    static bool firstDisplay = false;
+    auto* provider = readPtrField<GlobalNamespace::MultiplayerScoreProvider>(self, 0x68);
+    if (provider) {
+        if (!firstDisplay) {
+            firstDisplay = true;
+            signalFolder("sig_display_seen");
+            noteDownload("display: 順位表示の Start 経由で入れ物を掴んだよ");
+        }
+        onProviderUpdate(provider);
+    }
+}
+
+MAKE_HOOK_MATCH(MultiplayerScoreRingManager_Start,
+                &GlobalNamespace::MultiplayerScoreRingManager::Start,
+                void, GlobalNamespace::MultiplayerScoreRingManager* self) {
+    MultiplayerScoreRingManager_Start(self);
+    static bool firstRing = false;
+    auto* provider = readPtrField<GlobalNamespace::MultiplayerScoreProvider>(self, 0x50);
+    if (provider) {
+        if (!firstRing) {
+            firstRing = true;
+            signalFolder("sig_ring_seen");
+            noteDownload("ring: スコアリングの Start 経由で入れ物を掴んだよ");
+        }
+        onProviderUpdate(provider);
     }
 }
 
@@ -418,7 +487,7 @@ extern "C" void setup(CModInfo* info) {
     {
         std::error_code ec;
         std::filesystem::create_directories(
-            "/sdcard/ModData/com.beatgames.beatsaber/Mods/liveboard_v019_ran", ec);
+            "/sdcard/ModData/com.beatgames.beatsaber/Mods/liveboard_v0110_ran", ec);
     }
 }
 
@@ -440,12 +509,16 @@ extern "C" void late_load() {
     noteDownload(Hook_MultiplayerLeaderboardPanelController_Update::getInfo() ? "info panel: found" : "info panel: MISSING");
     noteDownload(Hook_MultiplayerPositionHUDController_Update::getInfo() ? "info hud: found" : "info hud: MISSING");
     noteDownload(Hook_ScoreController_LateUpdate::getInfo() ? "info score: found" : "info score: MISSING");
+    noteDownload(Hook_MultiplayerPositionDisplay_Start::getInfo() ? "info display: found" : "info display: MISSING");
+    noteDownload(Hook_MultiplayerScoreRingManager_Start::getInfo() ? "info ring: found" : "info ring: MISSING");
     INSTALL_HOOK(lbLogger, MultiplayerScoreProvider_Update);
     INSTALL_HOOK(lbLogger, MultiplayerScoreProvider_GetPositionOfPlayer);
     INSTALL_HOOK(lbLogger, GameObject_SetActive);
     INSTALL_HOOK(lbLogger, MultiplayerLeaderboardPanelController_Update);
     INSTALL_HOOK(lbLogger, MultiplayerPositionHUDController_Update);
     INSTALL_HOOK(lbLogger, ScoreController_LateUpdate);
+    INSTALL_HOOK(lbLogger, MultiplayerPositionDisplay_Start);
+    INSTALL_HOOK(lbLogger, MultiplayerScoreRingManager_Start);
     lbLog("LiveBoard のフックを取り付けたよ");
     appendMarker("late_load: フック設置まで進んだよ");
     signalFolder("sig_hook_ok");
