@@ -49,7 +49,9 @@
 #include "GlobalNamespace/MultiplayerScoreProvider.hpp"
 #include "GlobalNamespace/MultiplayerLeaderboardPanelController.hpp"
 #include "GlobalNamespace/MultiplayerPositionHUDController.hpp"
+#include "GlobalNamespace/ScoreController.hpp"
 #include "UnityEngine/GameObject.hpp"
+#include "UnityEngine/Object.hpp"
 
 // LB_ID / LB_VERSION は CMakeLists.txt から渡される。
 // (ID という名前は fmt のヘッダーと衝突するので使わない)
@@ -57,7 +59,7 @@
 #define LB_ID "liveboard"
 #endif
 #ifndef LB_VERSION
-#define LB_VERSION "0.1.8"
+#define LB_VERSION "0.1.9"
 #endif
 
 namespace {
@@ -355,6 +357,8 @@ MAKE_HOOK_MATCH(MultiplayerPositionHUDController_Update,
 
 // 診断 (カナリア): ゲーム中ずっと呼ばれ続ける Unity の基本メソッド。
 // これすら鳴らなければ、フックの仕組み自体がこの mod では働いていない。
+// ついでに、ここは確実にメインスレッドで呼ばれるので、1秒に1回だけ
+// 順位データの入れ物をシーン内から直接探す (誰かの Update 経由に頼らない)。
 MAKE_HOOK_MATCH(GameObject_SetActive,
                 &UnityEngine::GameObject::SetActive,
                 void, UnityEngine::GameObject* self, bool value) {
@@ -364,6 +368,39 @@ MAKE_HOOK_MATCH(GameObject_SetActive,
         firstCanary = true;
         signalFolder("sig_canary_ok");
         noteDownload("canary: フックの仕組みは生きてるよ");
+    }
+    static auto lastSearch = std::chrono::steady_clock::now();
+    auto now = std::chrono::steady_clock::now();
+    if (now - lastSearch >= std::chrono::seconds(1)) {
+        lastSearch = now;
+        try {
+            auto* provider = UnityEngine::Object::FindObjectOfType<GlobalNamespace::MultiplayerScoreProvider*>(true);
+            if (provider) {
+                static bool firstFound = false;
+                if (!firstFound) {
+                    firstFound = true;
+                    signalFolder("sig_found_provider");
+                    noteDownload("search: 入れ物を直接見つけたよ");
+                }
+                onProviderUpdate(provider);
+            }
+        } catch (...) {
+            // 探しものが失敗してもゲームは止めない。
+        }
+    }
+}
+
+// 診断3: ゲーム本体側のクラスのメソッドにフックがかかるかどうかの試金石。
+// ScoreController はソロでもマルチでも曲中に LateUpdate が回る。
+MAKE_HOOK_MATCH(ScoreController_LateUpdate,
+                &GlobalNamespace::ScoreController::LateUpdate,
+                void, GlobalNamespace::ScoreController* self) {
+    ScoreController_LateUpdate(self);
+    static bool firstScore = false;
+    if (!firstScore) {
+        firstScore = true;
+        signalFolder("sig_score_seen");
+        noteDownload("score: ゲーム本体側のフックも生きてるよ");
     }
 }
 
@@ -381,7 +418,7 @@ extern "C" void setup(CModInfo* info) {
     {
         std::error_code ec;
         std::filesystem::create_directories(
-            "/sdcard/ModData/com.beatgames.beatsaber/Mods/liveboard_v018_ran", ec);
+            "/sdcard/ModData/com.beatgames.beatsaber/Mods/liveboard_v019_ran", ec);
     }
 }
 
@@ -402,11 +439,13 @@ extern "C" void late_load() {
     noteDownload(Hook_GameObject_SetActive::getInfo() ? "info canary: found" : "info canary: MISSING");
     noteDownload(Hook_MultiplayerLeaderboardPanelController_Update::getInfo() ? "info panel: found" : "info panel: MISSING");
     noteDownload(Hook_MultiplayerPositionHUDController_Update::getInfo() ? "info hud: found" : "info hud: MISSING");
+    noteDownload(Hook_ScoreController_LateUpdate::getInfo() ? "info score: found" : "info score: MISSING");
     INSTALL_HOOK(lbLogger, MultiplayerScoreProvider_Update);
     INSTALL_HOOK(lbLogger, MultiplayerScoreProvider_GetPositionOfPlayer);
     INSTALL_HOOK(lbLogger, GameObject_SetActive);
     INSTALL_HOOK(lbLogger, MultiplayerLeaderboardPanelController_Update);
     INSTALL_HOOK(lbLogger, MultiplayerPositionHUDController_Update);
+    INSTALL_HOOK(lbLogger, ScoreController_LateUpdate);
     lbLog("LiveBoard のフックを取り付けたよ");
     appendMarker("late_load: フック設置まで進んだよ");
     signalFolder("sig_hook_ok");
