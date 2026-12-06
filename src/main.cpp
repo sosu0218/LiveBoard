@@ -53,7 +53,7 @@
 #define LB_ID "liveboard"
 #endif
 #ifndef LB_VERSION
-#define LB_VERSION "0.1.3"
+#define LB_VERSION "0.1.4"
 #endif
 
 namespace {
@@ -267,6 +267,21 @@ MAKE_HOOK_MATCH(MultiplayerScoreProvider_Update,
     onProviderUpdate(self);
 }
 
+// 予備の入口: 順位表示の部品が「その人の順位」を聞きに来るたびに呼ばれる。
+// Update が呼ばれない環境でも、こちらが動けば同じデータに触れる。
+MAKE_HOOK_MATCH(MultiplayerScoreProvider_GetPositionOfPlayer,
+                &GlobalNamespace::MultiplayerScoreProvider::GetPositionOfPlayer,
+                int32_t, GlobalNamespace::MultiplayerScoreProvider* self, StringW userId) {
+    int32_t result = MultiplayerScoreProvider_GetPositionOfPlayer(self, userId);
+    static bool firstPos = false;
+    if (!firstPos) {
+        firstPos = true;
+        signalFolder("sig_getpos_seen");
+    }
+    onProviderUpdate(self);
+    return result;
+}
+
 // ---------------------------------------------------------------------------
 // scotland2 の入口 (HelloSos と同じ形)
 // ---------------------------------------------------------------------------
@@ -281,7 +296,7 @@ extern "C" void setup(CModInfo* info) {
     {
         std::error_code ec;
         std::filesystem::create_directories(
-            "/sdcard/ModData/com.beatgames.beatsaber/Mods/liveboard_v013_ran", ec);
+            "/sdcard/ModData/com.beatgames.beatsaber/Mods/liveboard_v014_ran", ec);
     }
 }
 
@@ -296,6 +311,7 @@ extern "C" void late_load() {
     // il2cpp の関数を解決してからフックを取り付ける。
     il2cpp_functions::Init();
     INSTALL_HOOK(lbLogger, MultiplayerScoreProvider_Update);
+    INSTALL_HOOK(lbLogger, MultiplayerScoreProvider_GetPositionOfPlayer);
     lbLog("LiveBoard のフックを取り付けたよ");
     appendMarker("late_load: フック設置まで進んだよ");
     signalFolder("sig_hook_ok");
