@@ -42,12 +42,13 @@
 #include "beatsaber-hook/shared/utils/il2cpp-functions.hpp"
 #include "GlobalNamespace/MultiplayerScoreProvider.hpp"
 
-// ID / VERSION は CMakeLists.txt から予備の定義が渡される。
-#ifndef ID
-#define ID "liveboard"
+// LB_ID / LB_VERSION は CMakeLists.txt から渡される。
+// (ID という名前は fmt のヘッダーと衝突するので使わない)
+#ifndef LB_ID
+#define LB_ID "liveboard"
 #endif
-#ifndef VERSION
-#define VERSION "0.1.0"
+#ifndef LB_VERSION
+#define LB_VERSION "0.1.0"
 #endif
 
 namespace {
@@ -86,7 +87,8 @@ struct LbLogger {
         vsnprintf(buf, sizeof(buf), fmt, ap); va_end(ap);
         __android_log_print(ANDROID_LOG_ERROR, "LiveBoard", "%s", buf);
     }
-    void warning(const char* fmt, ...) {
+    // beatsaber-hook の is_logger は warn という名前を要求する (warning ではダメ)。
+    void warn(const char* fmt, ...) {
         char buf[512];
         va_list ap; va_start(ap, fmt);
         vsnprintf(buf, sizeof(buf), fmt, ap); va_end(ap);
@@ -134,7 +136,9 @@ void writeStandings(GlobalNamespace::MultiplayerScoreProvider* self, int writeCo
         return;
     }
 
-    int count = ranked->get_Count();
+    // bs-cordl のインターフェースは C++ の継承ではなく「変換」で使う決まり。
+    // Count は IReadOnlyCollection 側の持ち物なので、変換メソッドで取りに行く。
+    int count = ranked->i___System__Collections__Generic__IReadOnlyCollection_1_T_()->get_Count();
     out << "人数: " << count << "\n";
     for (int i = 0; i < count; i++) {
         auto player = ranked->get_Item(i);
@@ -196,8 +200,8 @@ MAKE_HOOK_MATCH(MultiplayerScoreProvider_Update,
 // scotland2 の入口 (HelloSos と同じ形)
 // ---------------------------------------------------------------------------
 extern "C" void setup(CModInfo* info) {
-    info->id = ID;
-    info->version = VERSION;
+    info->id = LB_ID;
+    info->version = LB_VERSION;
     info->version_long = 0;
 }
 
