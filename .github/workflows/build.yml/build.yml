@@ -1,0 +1,52 @@
+name: Build LiveBoard
+
+on:
+  push:
+  workflow_dispatch:
+
+env:
+  module_id: liveboard
+  qmod_name: LiveBoard
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup ninja
+        uses: seanmiddleditch/gha-setup-ninja@v3
+
+      - name: Create ndkpath.txt
+        run: |
+          echo $ANDROID_NDK_HOME > ${GITHUB_WORKSPACE}/ndkpath.txt
+          cat ${GITHUB_WORKSPACE}/ndkpath.txt
+
+      - name: Setup qpm
+        uses: Fernthedev/qpm-action@v1
+        with:
+          workflow_token: ${{ secrets.GITHUB_TOKEN }}
+          restore: true
+          cache: true
+          publish: false
+          resolve_ndk: true
+
+      - name: Build & Create Qmod
+        run: |
+          cd ${GITHUB_WORKSPACE}
+          qpm s qmod
+
+      - name: Upload qmod artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LiveBoard.qmod
+          path: ./LiveBoard.qmod
+          if-no-files-found: error
+
+      - name: Upload so artifact (for debugging)
+        uses: actions/upload-artifact@v4
+        with:
+          name: libliveboard.so
+          path: ./build/libliveboard.so
+          if-no-files-found: warn
