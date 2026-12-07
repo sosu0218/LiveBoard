@@ -73,7 +73,7 @@
 #define LB_ID "liveboard"
 #endif
 #ifndef LB_VERSION
-#define LB_VERSION "0.1.16"
+#define LB_VERSION "0.1.17"
 #endif
 
 namespace {
@@ -366,6 +366,10 @@ void writeStandingsFromSync() {
             noteDownload(note);
         }
     } catch (...) {
+        // 読み取りで例外が出たら、古い相手を掴んでいる可能性があるので手放す。
+        // カナリア側がまた探し直す。
+        g_session = nullptr;
+        g_scoreSync = nullptr;
         static bool notedEx = false;
         if (!notedEx) {
             notedEx = true;
@@ -490,152 +494,65 @@ MAKE_HOOK_MATCH(GameObject_SetActive,
         signalFolder("sig_canary_ok");
         noteDownload("canary: フックの仕組みは生きてるよ");
     }
-    static auto lastSearch = std::chrono::steady_clock::now();
+    // 軽量化 (0.1.17): シーン内を全部探す処理は重いので、絞る。
+    // 探すのは必要な2つ (セッション管理と同期マネージャ) だけ、見つかるまで5秒に1回だけ。
+    // 両方見つかったら探すのを完全にやめて、1秒に1回の読み取りだけにする。
+    static auto lastSearch = std::chrono::steady_clock::now() - std::chrono::seconds(5);
+    static auto lastWrite = std::chrono::steady_clock::now();
     auto now = std::chrono::steady_clock::now();
-    if (now - lastSearch >= std::chrono::seconds(1)) {
+    if ((!g_session || !g_scoreSync) && now - lastSearch >= std::chrono::seconds(5)) {
         lastSearch = now;
-        // 探し方その1: 型を指定して探す (汎用版)
         try {
-            auto* provider = UnityEngine::Object::FindObjectOfType<GlobalNamespace::MultiplayerScoreProvider*>(true);
-            if (provider) {
-                static bool firstFound = false;
-                if (!firstFound) {
-                    firstFound = true;
-                    signalFolder("sig_found_provider");
-                    noteDownload("search: 入れ物を直接見つけたよ");
+            if (!g_session) {
+                auto* session = UnityEngine::Object::FindObjectOfType<GlobalNamespace::MultiplayerSessionManager*>(true);
+                if (session) {
+                    g_session = session;
+                    static bool firstSession = false;
+                    if (!firstSession) {
+                        firstSession = true;
+                        signalFolder("sig_session_found");
+                        noteDownload("session: セッション管理が見つかったよ");
+                    }
                 }
-                onProviderUpdate(provider);
+            }
+            if (!g_scoreSync) {
+                auto* syncConcrete = UnityEngine::Object::FindObjectOfType<GlobalNamespace::ScoreSyncStateManager*>(true);
+                if (syncConcrete) {
+                    g_scoreSync = syncConcrete;
+                    static bool firstSyncMgr = false;
+                    if (!firstSyncMgr) {
+                        firstSyncMgr = true;
+                        signalFolder("sig_syncmgr_found");
+                        noteDownload("syncmgr: 同期マネージャ本人を見つけたよ");
+                    }
+                }
+            }
+            if (g_scoreSync) {
+                static bool countNoted = false;
+                if (!countNoted) {
+                    try {
+                        int count = g_scoreSync->get_connectedPlayerCount();
+                        countNoted = true;
+                        signalFolder("sig_sync_ok");
+                        noteDownload("syncmgr: 接続プレイヤー数が読めたよ");
+                        lbLog("syncmgr connectedPlayerCount=%d", count);
+                    } catch (...) {
+                        countNoted = true;
+                        noteDownload("syncmgr: 人数を数える時に例外が出た");
+                    }
+                }
             }
         } catch (...) {
-            static bool notedEx1 = false;
-            if (!notedEx1) {
-                notedEx1 = true;
-                noteDownload("search: 探し方1で例外が出た");
+            static bool notedEx = false;
+            if (!notedEx) {
+                notedEx = true;
+                noteDownload("search: 探索で例外が出た");
             }
         }
-        // 対照実験: スコア係は曲中に必ず存在する。これも探せないなら、
-        // 「探す機能」自体がこの mod からは使えていないことになる。
-        try {
-            auto* control = UnityEngine::Object::FindObjectOfType<GlobalNamespace::ScoreController*>(true);
-            if (control) {
-                static bool firstControl = false;
-                if (!firstControl) {
-                    firstControl = true;
-                    signalFolder("sig_control_ok");
-                    noteDownload("control: スコア係は探せた (探す機能は正常)");
-                }
-            }
-        } catch (...) {
-            static bool notedExC = false;
-            if (!notedExC) {
-                notedExC = true;
-                noteDownload("control: 対照実験で例外が出た");
-            }
-        }
-        // 対照実験その2: マルチの心臓部 (セッション管理と、曲中の自分側クライアント)。
-        // これらは表示部品ではなく本体なので、Multiplayer+ 環境でも存在するはず。
-        try {
-            auto* client = UnityEngine::Object::FindObjectOfType<GlobalNamespace::MultiplayerLocalActiveClient*>(true);
-            if (client) {
-                static bool firstClient = false;
-                if (!firstClient) {
-                    firstClient = true;
-                    signalFolder("sig_client_found");
-                    noteDownload("client: 曲中のクライアントが見つかったよ");
-                }
-                auto* syncMgr = readPtrField<GlobalNamespace::IScoreSyncStateManager>(client, 0x30);
-                if (syncMgr) captureSyncManager(syncMgr);
-            }
-        } catch (...) {
-            static bool notedExCl = false;
-            if (!notedExCl) {
-                notedExCl = true;
-                noteDownload("client: 探索で例外が出た");
-            }
-        }
-        try {
-            auto* session = UnityEngine::Object::FindObjectOfType<GlobalNamespace::MultiplayerSessionManager*>(true);
-            if (session) {
-                static bool firstSession = false;
-                if (!firstSession) {
-                    firstSession = true;
-                    signalFolder("sig_session_found");
-                    noteDownload("session: セッション管理が見つかったよ");
-                }
-                if (!g_session) g_session = session;
-            }
-        } catch (...) {
-            static bool notedExSe = false;
-            if (!notedExSe) {
-                notedExSe = true;
-                noteDownload("session: 探索で例外が出た");
-            }
-        }
-// 本命5: スコア同期マネージャ本人 (具体クラス) を直接探す。
-        // prefab から作られる MonoBehaviour なので、曲中には存在するはず。
-        try {
-            auto* syncConcrete = UnityEngine::Object::FindObjectOfType<GlobalNamespace::ScoreSyncStateManager*>(true);
-            if (syncConcrete) {
-                static bool firstSyncMgr = false;
-                if (!firstSyncMgr) {
-                    firstSyncMgr = true;
-                    signalFolder("sig_syncmgr_found");
-                    noteDownload("syncmgr: 同期マネージャ本人を見つけたよ");
-                }
-                if (!g_scoreSync) g_scoreSync = syncConcrete;
-            }
-        } catch (...) {
-            static bool notedExSm = false;
-            if (!notedExSm) {
-                notedExSm = true;
-                noteDownload("syncmgr: 探索で例外が出た");
-            }
-        }
-        // 確保できたら、接続プレイヤー数が読めるか試す。
-        if (g_scoreSync) {
-            static bool countNoted = false;
-            if (!countNoted) {
-                try {
-                    int count = g_scoreSync->get_connectedPlayerCount();
-                    countNoted = true;
-                    signalFolder("sig_sync_ok");
-                    noteDownload("syncmgr: 接続プレイヤー数が読めたよ");
-                    lbLog("syncmgr connectedPlayerCount=%d", count);
-                } catch (...) {
-                    countNoted = true;
-                    noteDownload("syncmgr: 人数を数える時に例外が出た");
-                }
-            }
-        }
+    }
+    if (g_session && g_scoreSync && now - lastWrite >= std::chrono::seconds(1)) {
+        lastWrite = now;
         writeStandingsFromSync();
-        // 探し方その3: Resources の全探索 (シーン外・非表示も含めて全部数える)
-        try {
-            static ::System::Type* providerTypeObj = nullptr;
-            if (!providerTypeObj) {
-                auto* klass = classof(GlobalNamespace::MultiplayerScoreProvider*);
-                const Il2CppType* t = il2cpp_functions::class_get_type(klass);
-                providerTypeObj = reinterpret_cast<::System::Type*>(il2cpp_functions::type_get_object(t));
-            }
-            auto all = UnityEngine::Resources::FindObjectsOfTypeAll(providerTypeObj);
-            int count = all ? static_cast<int>(all.size()) : 0;
-            if (count > 0) {
-                static bool firstAll = false;
-                if (!firstAll) {
-                    firstAll = true;
-                    signalFolder("sig_all_found");
-                    noteDownload("all: 入れ物が見つかったよ");
-                }
-                auto* provider3 = reinterpret_cast<GlobalNamespace::MultiplayerScoreProvider*>(all[0].ptr());
-                if (provider3) onProviderUpdate(provider3);
-            }
-        } catch (...) {
-            static bool notedEx3 = false;
-            if (!notedEx3) {
-                notedEx3 = true;
-                noteDownload("all: 全探索で例外が出た");
-            }
-        }
-        trySyncCount();
     }
 }
 
@@ -718,7 +635,7 @@ extern "C" void setup(CModInfo* info) {
     {
         std::error_code ec;
         std::filesystem::create_directories(
-            "/sdcard/ModData/com.beatgames.beatsaber/Mods/liveboard_v0116_ran", ec);
+            "/sdcard/ModData/com.beatgames.beatsaber/Mods/liveboard_v0117_ran", ec);
     }
 }
 
