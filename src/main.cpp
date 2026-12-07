@@ -73,7 +73,7 @@
 #define LB_ID "liveboard"
 #endif
 #ifndef LB_VERSION
-#define LB_VERSION "0.1.17"
+#define LB_VERSION "0.1.18"
 #endif
 
 namespace {
@@ -273,6 +273,14 @@ GlobalNamespace::IScoreSyncStateManager* g_syncMgr = nullptr;
 GlobalNamespace::ScoreSyncStateManager* g_scoreSync = nullptr;
 GlobalNamespace::MultiplayerSessionManager* g_session = nullptr;
 
+// 探索の間隔 (0.1.18): ソロで遊んでいる間はマルチの部品が存在しないので、
+// 5秒ごとの探索が永遠に続くと1フレーム落とす原因になりうる。見つからない
+// 回数が12回 (約60秒) を超えたら30秒に1回まで落とす。マルチに入れば
+// すぐ見つかるので、最初の60秒は5秒間隔のまま。古い相手を手放した時は
+// また5秒間隔に戻す (下の writeStandingsFromSync の例外処理)。
+std::chrono::seconds g_searchGap(5);
+int g_searchMisses = 0;
+
 void captureSyncManager(GlobalNamespace::IScoreSyncStateManager* mgr) {
     if (!mgr || g_syncMgr == mgr) return;
     g_syncMgr = mgr;
@@ -367,9 +375,11 @@ void writeStandingsFromSync() {
         }
     } catch (...) {
         // 読み取りで例外が出たら、古い相手を掴んでいる可能性があるので手放す。
-        // カナリア側がまた探し直す。
+        // カナリア側がまた探し直す。探し直しは速い間隔 (5秒) から始める。
         g_session = nullptr;
         g_scoreSync = nullptr;
+        g_searchGap = std::chrono::seconds(5);
+        g_searchMisses = 0;
         static bool notedEx = false;
         if (!notedEx) {
             notedEx = true;
@@ -497,10 +507,12 @@ MAKE_HOOK_MATCH(GameObject_SetActive,
     // 軽量化 (0.1.17): シーン内を全部探す処理は重いので、絞る。
     // 探すのは必要な2つ (セッション管理と同期マネージャ) だけ、見つかるまで5秒に1回だけ。
     // 両方見つかったら探すのを完全にやめて、1秒に1回の読み取りだけにする。
+    // 軽量化 (0.1.18): ソロでは2つとも永遠に見つからないので、60秒たったら
+    // 30秒に1回まで落とす。マルチに入れば最初の60秒で見つかるので問題ない。
     static auto lastSearch = std::chrono::steady_clock::now() - std::chrono::seconds(5);
     static auto lastWrite = std::chrono::steady_clock::now();
     auto now = std::chrono::steady_clock::now();
-    if ((!g_session || !g_scoreSync) && now - lastSearch >= std::chrono::seconds(5)) {
+    if ((!g_session || !g_scoreSync) && now - lastSearch >= g_searchGap) {
         lastSearch = now;
         try {
             if (!g_session) {
@@ -547,6 +559,12 @@ MAKE_HOOK_MATCH(GameObject_SetActive,
             if (!notedEx) {
                 notedEx = true;
                 noteDownload("search: 探索で例外が出た");
+            }
+        }
+        // 両方見つからなかった回を数えて、12回 (約60秒) を超えたら間隔を30秒に広げる。
+        if (!g_session || !g_scoreSync) {
+            if (++g_searchMisses >= 12) {
+                g_searchGap = std::chrono::seconds(30);
             }
         }
     }
@@ -635,7 +653,7 @@ extern "C" void setup(CModInfo* info) {
     {
         std::error_code ec;
         std::filesystem::create_directories(
-            "/sdcard/ModData/com.beatgames.beatsaber/Mods/liveboard_v0117_ran", ec);
+            "/sdcard/ModData/com.beatgames.beatsaber/Mods/liveboard_v0118_ran", ec);
     }
 }
 
