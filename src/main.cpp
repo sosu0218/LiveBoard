@@ -50,6 +50,8 @@
 #include "beatsaber-hook/shared/utils/il2cpp-functions.hpp"
 #include "GlobalNamespace/IConnectedPlayer.hpp"
 #include "GlobalNamespace/IScoreSyncStateManager.hpp"
+#include "GlobalNamespace/MultiplayerSyncState_3.hpp"
+#include "GlobalNamespace/StateBuffer_3.hpp"
 #include "GlobalNamespace/MultiplayerLocalActiveClient.hpp"
 #include "GlobalNamespace/ScoreSyncStateManager.hpp"
 #include "GlobalNamespace/StandardScoreSyncState.hpp"
@@ -71,7 +73,7 @@
 #define LB_ID "liveboard"
 #endif
 #ifndef LB_VERSION
-#define LB_VERSION "0.1.14"
+#define LB_VERSION "0.1.15"
 #endif
 
 namespace {
@@ -716,7 +718,7 @@ extern "C" void setup(CModInfo* info) {
     {
         std::error_code ec;
         std::filesystem::create_directories(
-            "/sdcard/ModData/com.beatgames.beatsaber/Mods/liveboard_v0114_ran", ec);
+            "/sdcard/ModData/com.beatgames.beatsaber/Mods/liveboard_v0115_ran", ec);
     }
 }
 
