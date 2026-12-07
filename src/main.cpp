@@ -73,7 +73,7 @@
 #define LB_ID "liveboard"
 #endif
 #ifndef LB_VERSION
-#define LB_VERSION "0.1.15"
+#define LB_VERSION "0.1.16"
 #endif
 
 namespace {
@@ -328,8 +328,8 @@ void writeStandingsFromSync() {
             if (syncState) {
                 auto* buffer = syncState->get_stateBuffer();
                 if (buffer) {
-                    auto state = buffer->GetLatestState(::GlobalNamespace::StandardScoreSyncState_Score::ModifiedScore);
-                    row.score = state.GetState(::GlobalNamespace::StandardScoreSyncState_Score::ModifiedScore);
+                    // GetLatestState は「その項目の最新値 (int)」を直接返す。
+                    row.score = buffer->GetLatestState(::GlobalNamespace::StandardScoreSyncState_Score::ModifiedScore);
                 }
             }
             rows.push_back(row);
@@ -718,7 +718,7 @@ extern "C" void setup(CModInfo* info) {
     {
         std::error_code ec;
         std::filesystem::create_directories(
-            "/sdcard/ModData/com.beatgames.beatsaber/Mods/liveboard_v0115_ran", ec);
+            "/sdcard/ModData/com.beatgames.beatsaber/Mods/liveboard_v0116_ran", ec);
     }
 }
 
