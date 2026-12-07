@@ -48,6 +48,7 @@
 #include "beatsaber-hook/shared/utils/il2cpp-functions.hpp"
 #include "GlobalNamespace/IScoreSyncStateManager.hpp"
 #include "GlobalNamespace/MultiplayerLocalActiveClient.hpp"
+#include "GlobalNamespace/ScoreSyncStateManager.hpp"
 #include "GlobalNamespace/MultiplayerScoreProvider.hpp"
 #include "GlobalNamespace/MultiplayerSessionManager.hpp"
 #include "GlobalNamespace/MultiplayerLeaderboardPanelController.hpp"
@@ -66,7 +67,7 @@
 #define LB_ID "liveboard"
 #endif
 #ifndef LB_VERSION
-#define LB_VERSION "0.1.12"
+#define LB_VERSION "0.1.13"
 #endif
 
 namespace {
@@ -263,6 +264,7 @@ void writeStandings(GlobalNamespace::MultiplayerScoreProvider* self, int writeCo
 // 新しい通り道: スコア同期マネージャ (全員のスコアが集まる場所そのもの)。
 // 見つけたものをここに保持して、カナリアの1秒処理から人数を数えてみる。
 GlobalNamespace::IScoreSyncStateManager* g_syncMgr = nullptr;
+GlobalNamespace::ScoreSyncStateManager* g_scoreSync = nullptr;
 
 void captureSyncManager(GlobalNamespace::IScoreSyncStateManager* mgr) {
     if (!mgr || g_syncMgr == mgr) return;
@@ -486,6 +488,42 @@ MAKE_HOOK_MATCH(GameObject_SetActive,
                 noteDownload("session: 探索で例外が出た");
             }
         }
+// 本命5: スコア同期マネージャ本人 (具体クラス) を直接探す。
+        // prefab から作られる MonoBehaviour なので、曲中には存在するはず。
+        try {
+            auto* syncConcrete = UnityEngine::Object::FindObjectOfType<GlobalNamespace::ScoreSyncStateManager*>(true);
+            if (syncConcrete) {
+                static bool firstSyncMgr = false;
+                if (!firstSyncMgr) {
+                    firstSyncMgr = true;
+                    signalFolder("sig_syncmgr_found");
+                    noteDownload("syncmgr: 同期マネージャ本人を見つけたよ");
+                }
+                if (!g_scoreSync) g_scoreSync = syncConcrete;
+            }
+        } catch (...) {
+            static bool notedExSm = false;
+            if (!notedExSm) {
+                notedExSm = true;
+                noteDownload("syncmgr: 探索で例外が出た");
+            }
+        }
+        // 確保できたら、接続プレイヤー数が読めるか試す。
+        if (g_scoreSync) {
+            static bool countNoted = false;
+            if (!countNoted) {
+                try {
+                    int count = g_scoreSync->get_connectedPlayerCount();
+                    countNoted = true;
+                    signalFolder("sig_sync_ok");
+                    noteDownload("syncmgr: 接続プレイヤー数が読めたよ");
+                    lbLog("syncmgr connectedPlayerCount=%d", count);
+                } catch (...) {
+                    countNoted = true;
+                    noteDownload("syncmgr: 人数を数える時に例外が出た");
+                }
+            }
+        }
         // 探し方その3: Resources の全探索 (シーン外・非表示も含めて全部数える)
         try {
             static ::System::Type* providerTypeObj = nullptr;
@@ -596,7 +634,7 @@ extern "C" void setup(CModInfo* info) {
     {
         std::error_code ec;
         std::filesystem::create_directories(
-            "/sdcard/ModData/com.beatgames.beatsaber/Mods/liveboard_v0112_ran", ec);
+            "/sdcard/ModData/com.beatgames.beatsaber/Mods/liveboard_v0113_ran", ec);
     }
 }
 
