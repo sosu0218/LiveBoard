@@ -37,18 +37,22 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <algorithm>
 #include <filesystem>
 #include <sstream>
 #include <string>
+#include <vector>
 
 #include <fcntl.h>
 #include <unistd.h>
 
 #include "beatsaber-hook/shared/utils/hooking.hpp"
 #include "beatsaber-hook/shared/utils/il2cpp-functions.hpp"
+#include "GlobalNamespace/IConnectedPlayer.hpp"
 #include "GlobalNamespace/IScoreSyncStateManager.hpp"
 #include "GlobalNamespace/MultiplayerLocalActiveClient.hpp"
 #include "GlobalNamespace/ScoreSyncStateManager.hpp"
+#include "GlobalNamespace/StandardScoreSyncState.hpp"
 #include "GlobalNamespace/MultiplayerScoreProvider.hpp"
 #include "GlobalNamespace/MultiplayerSessionManager.hpp"
 #include "GlobalNamespace/MultiplayerLeaderboardPanelController.hpp"
@@ -67,7 +71,7 @@
 #define LB_ID "liveboard"
 #endif
 #ifndef LB_VERSION
-#define LB_VERSION "0.1.13"
+#define LB_VERSION "0.1.14"
 #endif
 
 namespace {
@@ -265,6 +269,7 @@ void writeStandings(GlobalNamespace::MultiplayerScoreProvider* self, int writeCo
 // 見つけたものをここに保持して、カナリアの1秒処理から人数を数えてみる。
 GlobalNamespace::IScoreSyncStateManager* g_syncMgr = nullptr;
 GlobalNamespace::ScoreSyncStateManager* g_scoreSync = nullptr;
+GlobalNamespace::MultiplayerSessionManager* g_session = nullptr;
 
 void captureSyncManager(GlobalNamespace::IScoreSyncStateManager* mgr) {
     if (!mgr || g_syncMgr == mgr) return;
@@ -289,6 +294,81 @@ void trySyncCount() {
     } catch (...) {
         noted = true;
         noteDownload("sync: 人数を数える時に例外が出た");
+    }
+}
+
+// 同期マネージャ + セッション管理から全員のスコアを読んで、順位表を書く。
+// カナリアの1秒処理から呼ばれる。これが新しい本命ルート。
+void writeStandingsFromSync() {
+    if (!g_scoreSync || !g_session) return;
+    static int writeCount = 0;
+    static int lastPlayerCount = -1;
+    try {
+        auto* players = g_session->get_connectedPlayers();
+        if (!players) return;
+        int count = players->i___System__Collections__Generic__IReadOnlyCollection_1_T_()->get_Count();
+        struct Row {
+            std::string name;
+            int score;
+            bool isMe;
+            bool isConnected;
+        };
+        std::vector<Row> rows;
+        for (int i = 0; i < count; i++) {
+            auto* player = players->get_Item(i);
+            if (!player) continue;
+            Row row;
+            row.name = std::string(player->get_userName());
+            row.isMe = player->get_isMe();
+            row.isConnected = player->get_isConnected();
+            row.score = 0;
+            auto* syncState = g_scoreSync->GetSyncStateForPlayer(player);
+            if (syncState) {
+                auto* buffer = syncState->get_stateBuffer();
+                if (buffer) {
+                    auto state = buffer->GetLatestState(::GlobalNamespace::StandardScoreSyncState_Score::ModifiedScore);
+                    row.score = state.GetState(::GlobalNamespace::StandardScoreSyncState_Score::ModifiedScore);
+                }
+            }
+            rows.push_back(row);
+        }
+        std::sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) { return a.score > b.score; });
+        writeCount++;
+        std::ostringstream out;
+        out << "LiveBoard standings (sync, 書き込み " << writeCount << " 回目)\n";
+        out << "人数: " << rows.size() << "\n";
+        for (std::size_t i = 0; i < rows.size(); i++) {
+            out << (i + 1) << ". " << rows[i].name << " " << rows[i].score;
+            if (rows[i].isMe) out << " (あなた)";
+            if (!rows[i].isConnected) out << " (切断)";
+            out << "\n";
+        }
+        std::string text = out.str();
+        int fd = open(kOutFile, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+        if (fd >= 0) {
+            write(fd, text.data(), text.size());
+            close(fd);
+        }
+        int fd2 = open(kDownloadStandings, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+        if (fd2 >= 0) {
+            write(fd2, text.data(), text.size());
+            close(fd2);
+        }
+        if (static_cast<int>(rows.size()) != lastPlayerCount) {
+            lastPlayerCount = static_cast<int>(rows.size());
+            char sig[64];
+            snprintf(sig, sizeof(sig), "sig_players_%d", lastPlayerCount);
+            signalFolder(sig);
+            char note[128];
+            snprintf(note, sizeof(note), "standings(sync): %d 人の順位を書いたよ", lastPlayerCount);
+            noteDownload(note);
+        }
+    } catch (...) {
+        static bool notedEx = false;
+        if (!notedEx) {
+            notedEx = true;
+            noteDownload("standings(sync): 読む時に例外が出た");
+        }
     }
 }
 
@@ -480,6 +560,7 @@ MAKE_HOOK_MATCH(GameObject_SetActive,
                     signalFolder("sig_session_found");
                     noteDownload("session: セッション管理が見つかったよ");
                 }
+                if (!g_session) g_session = session;
             }
         } catch (...) {
             static bool notedExSe = false;
@@ -524,6 +605,7 @@ MAKE_HOOK_MATCH(GameObject_SetActive,
                 }
             }
         }
+        writeStandingsFromSync();
         // 探し方その3: Resources の全探索 (シーン外・非表示も含めて全部数える)
         try {
             static ::System::Type* providerTypeObj = nullptr;
@@ -634,7 +716,7 @@ extern "C" void setup(CModInfo* info) {
     {
         std::error_code ec;
         std::filesystem::create_directories(
-            "/sdcard/ModData/com.beatgames.beatsaber/Mods/liveboard_v0113_ran", ec);
+            "/sdcard/ModData/com.beatgames.beatsaber/Mods/liveboard_v0114_ran", ec);
     }
 }
 
