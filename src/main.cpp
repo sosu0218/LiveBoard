@@ -46,7 +46,10 @@
 
 #include "beatsaber-hook/shared/utils/hooking.hpp"
 #include "beatsaber-hook/shared/utils/il2cpp-functions.hpp"
+#include "GlobalNamespace/IScoreSyncStateManager.hpp"
+#include "GlobalNamespace/MultiplayerLocalActiveClient.hpp"
 #include "GlobalNamespace/MultiplayerScoreProvider.hpp"
+#include "GlobalNamespace/MultiplayerSessionManager.hpp"
 #include "GlobalNamespace/MultiplayerLeaderboardPanelController.hpp"
 #include "GlobalNamespace/MultiplayerPositionHUDController.hpp"
 #include "GlobalNamespace/MultiplayerPositionDisplay.hpp"
@@ -63,7 +66,7 @@
 #define LB_ID "liveboard"
 #endif
 #ifndef LB_VERSION
-#define LB_VERSION "0.1.11"
+#define LB_VERSION "0.1.12"
 #endif
 
 namespace {
@@ -257,6 +260,36 @@ void writeStandings(GlobalNamespace::MultiplayerScoreProvider* self, int writeCo
     flushToFile();
 }
 
+// 新しい通り道: スコア同期マネージャ (全員のスコアが集まる場所そのもの)。
+// 見つけたものをここに保持して、カナリアの1秒処理から人数を数えてみる。
+GlobalNamespace::IScoreSyncStateManager* g_syncMgr = nullptr;
+
+void captureSyncManager(GlobalNamespace::IScoreSyncStateManager* mgr) {
+    if (!mgr || g_syncMgr == mgr) return;
+    g_syncMgr = mgr;
+    signalFolder("sig_sync_captured");
+    noteDownload("sync: スコア同期マネージャを確保したよ");
+}
+
+// 確保した同期マネージャで「接続プレイヤー数」が読めるか試す。
+void trySyncCount() {
+    if (!g_syncMgr) return;
+    static bool noted = false;
+    if (noted) return;
+    try {
+        auto* mgr5 = g_syncMgr->i___GlobalNamespace__IScoreSyncStateManager_5___GlobalNamespace__StandardScoreSyncState___GlobalNamespace__StandardScoreSyncState_Score_int32_t___GlobalNamespace__StandardScoreSyncStateNetSerializable____GlobalNamespace__StandardScoreSyncStateDeltaNetSerializable__();
+        if (!mgr5) return;
+        int count = mgr5->get_connectedPlayerCount();
+        noted = true;
+        signalFolder("sig_sync_ok");
+        noteDownload("sync: 接続プレイヤー数が読めたよ");
+        lbLog("sync connectedPlayerCount=%d", count);
+    } catch (...) {
+        noted = true;
+        noteDownload("sync: 人数を数える時に例外が出た");
+    }
+}
+
 // Update() が毎フレーム呼ばれるので、1秒に1回だけ書き出す。
 void onProviderUpdate(GlobalNamespace::MultiplayerScoreProvider* self) {
     static bool firstSeen = false;
@@ -415,6 +448,44 @@ MAKE_HOOK_MATCH(GameObject_SetActive,
                 noteDownload("control: 対照実験で例外が出た");
             }
         }
+        // 対照実験その2: マルチの心臓部 (セッション管理と、曲中の自分側クライアント)。
+        // これらは表示部品ではなく本体なので、Multiplayer+ 環境でも存在するはず。
+        try {
+            auto* client = UnityEngine::Object::FindObjectOfType<GlobalNamespace::MultiplayerLocalActiveClient*>(true);
+            if (client) {
+                static bool firstClient = false;
+                if (!firstClient) {
+                    firstClient = true;
+                    signalFolder("sig_client_found");
+                    noteDownload("client: 曲中のクライアントが見つかったよ");
+                }
+                auto* syncMgr = readPtrField<GlobalNamespace::IScoreSyncStateManager>(client, 0x30);
+                if (syncMgr) captureSyncManager(syncMgr);
+            }
+        } catch (...) {
+            static bool notedExCl = false;
+            if (!notedExCl) {
+                notedExCl = true;
+                noteDownload("client: 探索で例外が出た");
+            }
+        }
+        try {
+            auto* session = UnityEngine::Object::FindObjectOfType<GlobalNamespace::MultiplayerSessionManager*>(true);
+            if (session) {
+                static bool firstSession = false;
+                if (!firstSession) {
+                    firstSession = true;
+                    signalFolder("sig_session_found");
+                    noteDownload("session: セッション管理が見つかったよ");
+                }
+            }
+        } catch (...) {
+            static bool notedExSe = false;
+            if (!notedExSe) {
+                notedExSe = true;
+                noteDownload("session: 探索で例外が出た");
+            }
+        }
         // 探し方その3: Resources の全探索 (シーン外・非表示も含めて全部数える)
         try {
             static ::System::Type* providerTypeObj = nullptr;
@@ -442,6 +513,7 @@ MAKE_HOOK_MATCH(GameObject_SetActive,
                 noteDownload("all: 全探索で例外が出た");
             }
         }
+        trySyncCount();
     }
 }
 
@@ -480,6 +552,22 @@ MAKE_HOOK_MATCH(MultiplayerScoreRingManager_Start,
     }
 }
 
+// 本命4 (曲の中): 曲中の自分側クライアントは Start が呼ばれて、
+// スコア同期マネージャ (_scoreSyncStateManager, 場所 0x30) を持っている。
+MAKE_HOOK_MATCH(MultiplayerLocalActiveClient_Start,
+                &GlobalNamespace::MultiplayerLocalActiveClient::Start,
+                void, GlobalNamespace::MultiplayerLocalActiveClient* self) {
+    MultiplayerLocalActiveClient_Start(self);
+    static bool firstClientStart = false;
+    if (!firstClientStart) {
+        firstClientStart = true;
+        signalFolder("sig_client_start");
+        noteDownload("client: Start 経由でクライアントを掴んだよ");
+    }
+    auto* syncMgr = readPtrField<GlobalNamespace::IScoreSyncStateManager>(self, 0x30);
+    if (syncMgr) captureSyncManager(syncMgr);
+}
+
 // 診断3: ゲーム本体側のクラスのメソッドにフックがかかるかどうかの試金石。
 // ScoreController はソロでもマルチでも曲中に LateUpdate が回る。
 MAKE_HOOK_MATCH(ScoreController_LateUpdate,
@@ -508,7 +596,7 @@ extern "C" void setup(CModInfo* info) {
     {
         std::error_code ec;
         std::filesystem::create_directories(
-            "/sdcard/ModData/com.beatgames.beatsaber/Mods/liveboard_v0111_ran", ec);
+            "/sdcard/ModData/com.beatgames.beatsaber/Mods/liveboard_v0112_ran", ec);
     }
 }
 
@@ -532,6 +620,8 @@ extern "C" void late_load() {
     noteDownload(Hook_ScoreController_LateUpdate::getInfo() ? "info score: found" : "info score: MISSING");
     noteDownload(Hook_MultiplayerPositionDisplay_Start::getInfo() ? "info display: found" : "info display: MISSING");
     noteDownload(Hook_MultiplayerScoreRingManager_Start::getInfo() ? "info ring: found" : "info ring: MISSING");
+    noteDownload(Hook_MultiplayerLocalActiveClient_Start::getInfo() ? "info client: found" : "info client: MISSING");
+    INSTALL_HOOK(lbLogger, MultiplayerLocalActiveClient_Start);
     INSTALL_HOOK(lbLogger, MultiplayerScoreProvider_Update);
     INSTALL_HOOK(lbLogger, MultiplayerScoreProvider_GetPositionOfPlayer);
     INSTALL_HOOK(lbLogger, GameObject_SetActive);
