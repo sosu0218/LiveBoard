@@ -285,6 +285,7 @@ std::chrono::seconds g_searchGap(5);
 // 0.1.20: 同期マネージャ自身が持つ「つながっている人の状態リスト」の型。
 using LbRemoteState = ::GlobalNamespace::RemoteMultiplayerSyncState_3<::GlobalNamespace::StandardScoreSyncState, ::GlobalNamespace::StandardScoreSyncState_Score, int32_t>;
 using LbRemoteStateList = ::System::Collections::Generic::List_1<LbRemoteState*>;
+using LbStateBuffer = ::GlobalNamespace::StateBuffer_3<::GlobalNamespace::StandardScoreSyncState, ::GlobalNamespace::StandardScoreSyncState_Score, int32_t>;
 int g_searchMisses = 0;
 
 void captureSyncManager(GlobalNamespace::IScoreSyncStateManager* mgr) {
@@ -571,7 +572,9 @@ void writeStandingsFromStates() {
                 }
                 auto* local = g_scoreSync->get_localState();
                 if (local) {
-                    auto* buffer = local->get_stateBuffer();
+                    // get_stateBuffer() はこの型ではリンクできないので、
+                    // フィールド (場所 0x18) を直接読む。
+                    auto* buffer = readPtrField<LbStateBuffer>(local, 0x18);
                     if (buffer) {
                         Row row;
                         row.name = localName;
