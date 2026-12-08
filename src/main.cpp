@@ -73,7 +73,7 @@
 #define LB_ID "liveboard"
 #endif
 #ifndef LB_VERSION
-#define LB_VERSION "0.1.18"
+#define LB_VERSION "0.1.19"
 #endif
 
 namespace {
@@ -317,6 +317,22 @@ void writeStandingsFromSync() {
         auto* players = g_session->get_connectedPlayers();
         if (!players) return;
         int count = players->i___System__Collections__Generic__IReadOnlyCollection_1_T_()->get_Count();
+        // 0.1.19: 30秒ずっと0人なら、掴んでいる相手が古い (セッション終了済み等)
+        // 可能性が高いので、手放して探し直す。
+        static int zeroStreak = 0;
+        if (count == 0) {
+            if (++zeroStreak >= 30) {
+                zeroStreak = 0;
+                g_session = nullptr;
+                g_scoreSync = nullptr;
+                g_searchGap = std::chrono::seconds(5);
+                g_searchMisses = 0;
+                noteDownload("standings(sync): 0人が続いたので相手を探し直すよ");
+                return;
+            }
+        } else {
+            zeroStreak = 0;
+        }
         struct Row {
             std::string name;
             int score;
@@ -494,6 +510,28 @@ MAKE_HOOK_MATCH(MultiplayerPositionHUDController_Update,
 // これすら鳴らなければ、フックの仕組み自体がこの mod では働いていない。
 // ついでに、ここは確実にメインスレッドで呼ばれるので、1秒に1回だけ
 // 順位データの入れ物をシーン内から直接探す (誰かの Update 経由に頼らない)。
+// 0.1.19: 候補が複数いる場合に「生きてる方」を見分けるための人数読み取り。
+// 読めなかったら -1。
+int rosterCountOf(GlobalNamespace::MultiplayerSessionManager* session) {
+    if (!session) return -1;
+    try {
+        auto* players = session->get_connectedPlayers();
+        if (!players) return -1;
+        return players->i___System__Collections__Generic__IReadOnlyCollection_1_T_()->get_Count();
+    } catch (...) {
+        return -1;
+    }
+}
+
+int syncCountOf(GlobalNamespace::ScoreSyncStateManager* mgr) {
+    if (!mgr) return -1;
+    try {
+        return mgr->get_connectedPlayerCount();
+    } catch (...) {
+        return -1;
+    }
+}
+
 MAKE_HOOK_MATCH(GameObject_SetActive,
                 &UnityEngine::GameObject::SetActive,
                 void, UnityEngine::GameObject* self, bool value) {
@@ -515,42 +553,75 @@ MAKE_HOOK_MATCH(GameObject_SetActive,
     if ((!g_session || !g_scoreSync) && now - lastSearch >= g_searchGap) {
         lastSearch = now;
         try {
+            // 0.1.19: 候補は複数いることがある (メニュー用の眠った個体など)。
+            // 全部の候補の人数を数えて、名簿が空でない「生きてる」個体だけを掴む。
             if (!g_session) {
-                auto* session = UnityEngine::Object::FindObjectOfType<GlobalNamespace::MultiplayerSessionManager*>(true);
-                if (session) {
-                    g_session = session;
-                    static bool firstSession = false;
-                    if (!firstSession) {
-                        firstSession = true;
-                        signalFolder("sig_session_found");
-                        noteDownload("session: セッション管理が見つかったよ");
+                static ::System::Type* sessionTypeObj = nullptr;
+                if (!sessionTypeObj) {
+                    auto* klass = classof(GlobalNamespace::MultiplayerSessionManager*);
+                    const Il2CppType* t = il2cpp_functions::class_get_type(klass);
+                    sessionTypeObj = reinterpret_cast<::System::Type*>(il2cpp_functions::type_get_object(t));
+                }
+                auto allSessions = UnityEngine::Object::FindObjectsOfType(sessionTypeObj, true);
+                int n = allSessions ? static_cast<int>(allSessions.size()) : 0;
+                int best = 0;
+                GlobalNamespace::MultiplayerSessionManager* bestSession = nullptr;
+                std::string counts;
+                for (int i = 0; i < n; i++) {
+                    auto* cand = reinterpret_cast<GlobalNamespace::MultiplayerSessionManager*>(allSessions[i].ptr());
+                    int c = rosterCountOf(cand);
+                    if (!counts.empty()) counts += ",";
+                    counts += std::to_string(c);
+                    if (c > best) {
+                        best = c;
+                        bestSession = cand;
                     }
                 }
+                static std::string lastSig;
+                std::string sig = "sessions:" + std::to_string(n) + "[" + counts + "]";
+                if (sig != lastSig) {
+                    lastSig = sig;
+                    signalFolder("sig_session_found");
+                    noteDownload(("session候補: " + sig).c_str());
+                }
+                if (bestSession) g_session = bestSession;
             }
             if (!g_scoreSync) {
-                auto* syncConcrete = UnityEngine::Object::FindObjectOfType<GlobalNamespace::ScoreSyncStateManager*>(true);
-                if (syncConcrete) {
-                    g_scoreSync = syncConcrete;
-                    static bool firstSyncMgr = false;
-                    if (!firstSyncMgr) {
-                        firstSyncMgr = true;
-                        signalFolder("sig_syncmgr_found");
-                        noteDownload("syncmgr: 同期マネージャ本人を見つけたよ");
+                static ::System::Type* syncTypeObj = nullptr;
+                if (!syncTypeObj) {
+                    auto* klass = classof(GlobalNamespace::ScoreSyncStateManager*);
+                    const Il2CppType* t = il2cpp_functions::class_get_type(klass);
+                    syncTypeObj = reinterpret_cast<::System::Type*>(il2cpp_functions::type_get_object(t));
+                }
+                auto allSyncs = UnityEngine::Object::FindObjectsOfType(syncTypeObj, true);
+                int n = allSyncs ? static_cast<int>(allSyncs.size()) : 0;
+                int best = 0;
+                GlobalNamespace::ScoreSyncStateManager* bestSync = nullptr;
+                std::string counts;
+                for (int i = 0; i < n; i++) {
+                    auto* cand = reinterpret_cast<GlobalNamespace::ScoreSyncStateManager*>(allSyncs[i].ptr());
+                    int c = syncCountOf(cand);
+                    if (!counts.empty()) counts += ",";
+                    counts += std::to_string(c);
+                    if (c > best) {
+                        best = c;
+                        bestSync = cand;
                     }
                 }
-            }
-            if (g_scoreSync) {
-                static bool countNoted = false;
-                if (!countNoted) {
-                    try {
-                        int count = g_scoreSync->get_connectedPlayerCount();
+                static std::string lastSig;
+                std::string sig = "syncs:" + std::to_string(n) + "[" + counts + "]";
+                if (sig != lastSig) {
+                    lastSig = sig;
+                    signalFolder("sig_syncmgr_found");
+                    noteDownload(("syncmgr候補: " + sig).c_str());
+                }
+                if (bestSync) {
+                    g_scoreSync = bestSync;
+                    static bool countNoted = false;
+                    if (!countNoted) {
                         countNoted = true;
                         signalFolder("sig_sync_ok");
                         noteDownload("syncmgr: 接続プレイヤー数が読めたよ");
-                        lbLog("syncmgr connectedPlayerCount=%d", count);
-                    } catch (...) {
-                        countNoted = true;
-                        noteDownload("syncmgr: 人数を数える時に例外が出た");
                     }
                 }
             }
@@ -561,7 +632,7 @@ MAKE_HOOK_MATCH(GameObject_SetActive,
                 noteDownload("search: 探索で例外が出た");
             }
         }
-        // 両方見つからなかった回を数えて、12回 (約60秒) を超えたら間隔を30秒に広げる。
+        // 両方掴めなかった回を数えて、12回 (約60秒) を超えたら間隔を30秒に広げる。
         if (!g_session || !g_scoreSync) {
             if (++g_searchMisses >= 12) {
                 g_searchGap = std::chrono::seconds(30);
@@ -653,7 +724,7 @@ extern "C" void setup(CModInfo* info) {
     {
         std::error_code ec;
         std::filesystem::create_directories(
-            "/sdcard/ModData/com.beatgames.beatsaber/Mods/liveboard_v0118_ran", ec);
+            "/sdcard/ModData/com.beatgames.beatsaber/Mods/liveboard_v0119_ran", ec);
     }
 }
 
