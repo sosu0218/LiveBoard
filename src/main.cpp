@@ -54,6 +54,8 @@
 #include "GlobalNamespace/StateBuffer_3.hpp"
 #include "GlobalNamespace/MultiplayerLocalActiveClient.hpp"
 #include "GlobalNamespace/ScoreSyncStateManager.hpp"
+#include "GlobalNamespace/RemoteMultiplayerSyncState_3.hpp"
+#include "System/Collections/Generic/List_1.hpp"
 #include "GlobalNamespace/StandardScoreSyncState.hpp"
 #include "GlobalNamespace/MultiplayerScoreProvider.hpp"
 #include "GlobalNamespace/MultiplayerSessionManager.hpp"
@@ -73,7 +75,7 @@
 #define LB_ID "liveboard"
 #endif
 #ifndef LB_VERSION
-#define LB_VERSION "0.1.19"
+#define LB_VERSION "0.1.20"
 #endif
 
 namespace {
@@ -279,6 +281,10 @@ GlobalNamespace::MultiplayerSessionManager* g_session = nullptr;
 // すぐ見つかるので、最初の60秒は5秒間隔のまま。古い相手を手放した時は
 // また5秒間隔に戻す (下の writeStandingsFromSync の例外処理)。
 std::chrono::seconds g_searchGap(5);
+
+// 0.1.20: 同期マネージャ自身が持つ「つながっている人の状態リスト」の型。
+using LbRemoteState = ::GlobalNamespace::RemoteMultiplayerSyncState_3<::GlobalNamespace::StandardScoreSyncState, ::GlobalNamespace::StandardScoreSyncState_Score, int32_t>;
+using LbRemoteStateList = ::System::Collections::Generic::List_1<LbRemoteState*>;
 int g_searchMisses = 0;
 
 void captureSyncManager(GlobalNamespace::IScoreSyncStateManager* mgr) {
@@ -510,6 +516,134 @@ MAKE_HOOK_MATCH(MultiplayerPositionHUDController_Update,
 // これすら鳴らなければ、フックの仕組み自体がこの mod では働いていない。
 // ついでに、ここは確実にメインスレッドで呼ばれるので、1秒に1回だけ
 // 順位データの入れ物をシーン内から直接探す (誰かの Update 経由に頼らない)。
+// 0.1.20: 名簿をセッション管理から読むのはやめて、同期マネージャ自身の
+// 状態リスト (_connectedPlayerStates, 場所 0x30) から直接読む。
+// get_connectedPlayerCount() が 0 を返していても、リスト側には人が
+// 入っている可能性があるので、こちらを本命にする。
+void writeStandingsFromStates() {
+    if (!g_scoreSync) return;
+    static int writeCount = 0;
+    static int lastPlayerCount = -1;
+    try {
+        struct Row {
+            std::string name;
+            int score;
+            bool isMe;
+            bool isConnected;
+        };
+        std::vector<Row> rows;
+        auto* states = readPtrField<LbRemoteStateList>(g_scoreSync, 0x30);
+        if (states) {
+            int count = states->get_Count();
+            for (int i = 0; i < count; i++) {
+                auto* state = states->get_Item(i);
+                if (!state) continue;
+                Row row;
+                row.name = "?";
+                row.score = 0;
+                row.isMe = false;
+                row.isConnected = true;
+                auto* player = state->get_player();
+                if (player) {
+                    row.name = std::string(player->get_userName());
+                    row.isMe = player->get_isMe();
+                    row.isConnected = player->get_isConnected();
+                }
+                auto* buffer = state->get_stateBuffer();
+                if (buffer) {
+                    row.score = buffer->GetLatestState(::GlobalNamespace::StandardScoreSyncState_Score::ModifiedScore);
+                }
+                rows.push_back(row);
+            }
+        }
+        // 自分の分はリストに入っていないことがあるので、localState から足す。
+        bool hasMe = false;
+        for (auto& r : rows) if (r.isMe) hasMe = true;
+        if (!hasMe) {
+            try {
+                std::string localName = "あなた";
+                if (g_session) {
+                    auto* lp = readPtrField<GlobalNamespace::IConnectedPlayer>(g_session, 0x50);
+                    if (lp) {
+                        std::string n = std::string(lp->get_userName());
+                        if (!n.empty()) localName = n;
+                    }
+                }
+                auto* local = g_scoreSync->get_localState();
+                if (local) {
+                    auto* buffer = local->get_stateBuffer();
+                    if (buffer) {
+                        Row row;
+                        row.name = localName;
+                        row.score = buffer->GetLatestState(::GlobalNamespace::StandardScoreSyncState_Score::ModifiedScore);
+                        row.isMe = true;
+                        row.isConnected = true;
+                        rows.push_back(row);
+                    }
+                }
+            } catch (...) {
+            }
+        }
+        std::sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) { return a.score > b.score; });
+        writeCount++;
+        std::ostringstream out;
+        out << "LiveBoard standings (states, 書き込み " << writeCount << " 回目)\n";
+        out << "人数: " << rows.size() << "\n";
+        for (std::size_t i = 0; i < rows.size(); i++) {
+            out << (i + 1) << ". " << rows[i].name << " " << rows[i].score;
+            if (rows[i].isMe) out << " (あなた)";
+            if (!rows[i].isConnected) out << " (切断)";
+            out << "\n";
+        }
+        std::string text = out.str();
+        int fd = open(kOutFile, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+        if (fd >= 0) {
+            write(fd, text.data(), text.size());
+            close(fd);
+        }
+        int fd2 = open(kDownloadStandings, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+        if (fd2 >= 0) {
+            write(fd2, text.data(), text.size());
+            close(fd2);
+        }
+        if (static_cast<int>(rows.size()) != lastPlayerCount) {
+            lastPlayerCount = static_cast<int>(rows.size());
+            char sig[64];
+            snprintf(sig, sizeof(sig), "sig_players_%d", lastPlayerCount);
+            signalFolder(sig);
+            char note[128];
+            snprintf(note, sizeof(note), "standings(states): %d 人の順位を書いたよ", lastPlayerCount);
+            noteDownload(note);
+        }
+        // 0人が30回 (約30秒) 続いたら、掴んでいる相手が古い可能性があるので
+        // 手放して探し直す。ただしリストが空でも自分の分だけは書けることが
+        // あるので、「自分の分も含めて0人」の時だけ数える。
+        static int zeroStreak = 0;
+        if (rows.empty()) {
+            if (++zeroStreak >= 30) {
+                zeroStreak = 0;
+                g_session = nullptr;
+                g_scoreSync = nullptr;
+                g_searchGap = std::chrono::seconds(5);
+                g_searchMisses = 0;
+                noteDownload("standings(states): 0人が続いたので相手を探し直すよ");
+            }
+        } else {
+            zeroStreak = 0;
+        }
+    } catch (...) {
+        g_session = nullptr;
+        g_scoreSync = nullptr;
+        g_searchGap = std::chrono::seconds(5);
+        g_searchMisses = 0;
+        static bool notedEx = false;
+        if (!notedEx) {
+            notedEx = true;
+            noteDownload("standings(states): 読む時に例外が出た");
+        }
+    }
+}
+
 // 0.1.19: 候補が複数いる場合に「生きてる方」を見分けるための人数読み取り。
 // 読めなかったら -1。
 int rosterCountOf(GlobalNamespace::MultiplayerSessionManager* session) {
@@ -518,6 +652,17 @@ int rosterCountOf(GlobalNamespace::MultiplayerSessionManager* session) {
         auto* players = session->get_connectedPlayers();
         if (!players) return -1;
         return players->i___System__Collections__Generic__IReadOnlyCollection_1_T_()->get_Count();
+    } catch (...) {
+        return -1;
+    }
+}
+
+int statesCountOf(GlobalNamespace::ScoreSyncStateManager* mgr) {
+    if (!mgr) return -1;
+    try {
+        auto* states = readPtrField<LbRemoteStateList>(mgr, 0x30);
+        if (!states) return -1;
+        return states->get_Count();
     } catch (...) {
         return -1;
     }
@@ -566,9 +711,11 @@ MAKE_HOOK_MATCH(GameObject_SetActive,
                 int n = allSessions ? static_cast<int>(allSessions.size()) : 0;
                 int best = 0;
                 GlobalNamespace::MultiplayerSessionManager* bestSession = nullptr;
+                GlobalNamespace::MultiplayerSessionManager* firstSession = nullptr;
                 std::string counts;
                 for (int i = 0; i < n; i++) {
                     auto* cand = reinterpret_cast<GlobalNamespace::MultiplayerSessionManager*>(allSessions[i].ptr());
+                    if (!firstSession) firstSession = cand;
                     int c = rosterCountOf(cand);
                     if (!counts.empty()) counts += ",";
                     counts += std::to_string(c);
@@ -584,7 +731,9 @@ MAKE_HOOK_MATCH(GameObject_SetActive,
                     signalFolder("sig_session_found");
                     noteDownload(("session候補: " + sig).c_str());
                 }
+                // 0.1.20: 名簿が空でも、自分の名前を取るために最初の候補は掴む。
                 if (bestSession) g_session = bestSession;
+                else if (firstSession) g_session = firstSession;
             }
             if (!g_scoreSync) {
                 static ::System::Type* syncTypeObj = nullptr;
@@ -597,14 +746,18 @@ MAKE_HOOK_MATCH(GameObject_SetActive,
                 int n = allSyncs ? static_cast<int>(allSyncs.size()) : 0;
                 int best = 0;
                 GlobalNamespace::ScoreSyncStateManager* bestSync = nullptr;
+                GlobalNamespace::ScoreSyncStateManager* firstSync = nullptr;
                 std::string counts;
                 for (int i = 0; i < n; i++) {
                     auto* cand = reinterpret_cast<GlobalNamespace::ScoreSyncStateManager*>(allSyncs[i].ptr());
+                    if (!firstSync) firstSync = cand;
                     int c = syncCountOf(cand);
+                    int st = statesCountOf(cand);
                     if (!counts.empty()) counts += ",";
-                    counts += std::to_string(c);
-                    if (c > best) {
-                        best = c;
+                    counts += std::to_string(c) + "/" + std::to_string(st);
+                    int score = (st > 0 ? st : c);
+                    if (score > best) {
+                        best = score;
                         bestSync = cand;
                     }
                 }
@@ -615,13 +768,16 @@ MAKE_HOOK_MATCH(GameObject_SetActive,
                     signalFolder("sig_syncmgr_found");
                     noteDownload(("syncmgr候補: " + sig).c_str());
                 }
-                if (bestSync) {
-                    g_scoreSync = bestSync;
+                // 0.1.20: 人数の申告が0でも、状態リスト側に人がいる可能性があるので
+                // 最初の候補は掴む (読み取りは writeStandingsFromStates が行う)。
+                if (bestSync) g_scoreSync = bestSync;
+                else if (firstSync) g_scoreSync = firstSync;
+                if (g_scoreSync) {
                     static bool countNoted = false;
                     if (!countNoted) {
                         countNoted = true;
                         signalFolder("sig_sync_ok");
-                        noteDownload("syncmgr: 接続プレイヤー数が読めたよ");
+                        noteDownload("syncmgr: 候補を掴んだよ");
                     }
                 }
             }
@@ -639,9 +795,9 @@ MAKE_HOOK_MATCH(GameObject_SetActive,
             }
         }
     }
-    if (g_session && g_scoreSync && now - lastWrite >= std::chrono::seconds(1)) {
+    if (g_scoreSync && now - lastWrite >= std::chrono::seconds(1)) {
         lastWrite = now;
-        writeStandingsFromSync();
+        writeStandingsFromStates();
     }
 }
 
@@ -724,7 +880,7 @@ extern "C" void setup(CModInfo* info) {
     {
         std::error_code ec;
         std::filesystem::create_directories(
-            "/sdcard/ModData/com.beatgames.beatsaber/Mods/liveboard_v0119_ran", ec);
+            "/sdcard/ModData/com.beatgames.beatsaber/Mods/liveboard_v0120_ran", ec);
     }
 }
 
