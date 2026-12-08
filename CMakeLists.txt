@@ -53,7 +53,7 @@ target_sources(liveboard PRIVATE ${src_inline_hook_c} ${src_inline_hook_cpp})
 # テンプレート引数名と衝突して、fmt が壊れる (2026-12-06 実機確認)。
 target_compile_definitions(liveboard PRIVATE
     LB_ID="liveboard"
-    LB_VERSION="0.1.17"
+    LB_VERSION="0.1.19"
 )
 
 # Android 標準のログ (logcat) 用ライブラリだけリンクする。
